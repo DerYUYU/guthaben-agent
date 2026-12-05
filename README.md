@@ -16,17 +16,19 @@ Ein Befehl, ein Auftrag, ein Projektordner: `agent "<auftrag>"` lässt Claude im
    - Windows (cmd, PowerShell): `agent.cmd`
    - Git Bash: `agent` (Shellskript)
 
-Beide Startskripte rufen `runpane secrets exec --project claude-api --only ANTHROPIC_API_KEY -- node src/cli.js …` auf. Der Schlüssel landet nur in der Umgebung dieses einen Prozesses, er wird nie ausgegeben, protokolliert oder in Dateien geschrieben.
+Beide Startskripte rufen `runpane secrets exec --project claude-api --only ANTHROPIC_API_KEY -- node src/cli.js …` auf. Das Git-Bash-Skript nimmt dafür das sh-Shim `~/.pane/bin/runpane`, nicht `runpane.cmd`. Der Schlüssel landet nur in der Umgebung dieses einen Prozesses, er wird nie ausgegeben, protokolliert oder in Dateien geschrieben.
 
 ## Benutzung
 
 ```
 agent "<auftrag>" [--ordner <pfad>] [--modell sonnet|opus|haiku] [--budget <dollar>] [--max-runden <n>]
+agent --auftrag-datei <pfad> [Optionen]
 agent --kosten
 ```
 
 | Option | Standard | Bedeutung |
 |---|---|---|
+| `--auftrag-datei` | | Auftrag aus einer UTF-8-Datei statt als Text, für mehrzeilige Aufträge; schließt den Text-Auftrag aus |
 | `--ordner` | aktueller Ordner | Arbeitsordner, in dem der Agent arbeitet |
 | `--modell` | `sonnet` | `sonnet` = claude-sonnet-5-5, `opus` = claude-opus-5-5, `haiku` = claude-haiku-5-5 |
 | `--budget` | `2` | harte Kostengrenze in $ je Auftrag (SDK-Option `maxBudgetUsd`) |
@@ -39,10 +41,13 @@ Beispiele:
 agent "Schreib Tests für src/kosten.js und lass sie laufen" --ordner C:\Projekte\mein-projekt
 agent "Benenne die Funktion foo in bar um, überall" --modell haiku --budget 0.5
 agent "Finde den Fehler in der Anmeldung und behebe ihn" --modell opus --budget 5 --max-runden 60
+agent --auftrag-datei C:\Projekte\mein-projekt\auftrag.md --ordner C:\Projekte\mein-projekt --max-runden 60
 agent --kosten
 ```
 
-Während des Laufs steht im Terminal knapp, welches Werkzeug auf welche Datei zugreift. Am Ende kommen der Ergebnistext, die Kosten in $ und die Tokens.
+**Mehrzeilige Aufträge immer über `--auftrag-datei`.** `agent.cmd` läuft über cmd.exe, und cmd.exe schneidet ein Argument am ersten Zeilenumbruch ab und verwirft alles dahinter, auch die folgenden Optionen. Das Git-Bash-Skript `agent` reicht Zeilenumbrüche zwar korrekt weiter, die Datei ist aber auf beiden Wegen sicher. Enthält ein Text-Auftrag Zeilenumbrüche, warnt `agent`.
+
+Im Kopf der Ausgabe stehen Modell, Ordner, Budget, Rundenzahl sowie Zeilenzahl, Länge und die ersten 80 Zeichen des Auftrags. So sieht man sofort, ob er vollständig angekommen ist. Während des Laufs steht im Terminal knapp, welches Werkzeug auf welche Datei zugreift. Am Ende kommen der Ergebnistext, die Kosten in $ und die Tokens.
 
 Exit-Codes: `0` erledigt, `1` abgebrochen oder Budget erreicht, `2` Aufruffehler (z. B. kein Schlüssel, falsche Option).
 
@@ -59,7 +64,7 @@ Jeder Lauf wird als eine Zeile in `%USERPROFILE%\.guthaben-agent\laeufe.jsonl` a
 ## Was der Agent darf
 
 - Werkzeuge: Read, Write, Edit, Glob, Grep, Bash. Freigegeben ohne Rückfrage (`permissionMode: 'dontAsk'` mit diesen sechs als erlaubt); alles andere wird verweigert, nie nachgefragt.
-- Dateiwerkzeuge nur im Arbeitsordner: Ein eigener PreToolUse-Wächter verweigert Pfade außerhalb.
+- Dateiwerkzeuge nur im Arbeitsordner: Ein eigener PreToolUse-Wächter verweigert Pfade außerhalb. Git-Bash-Pfade wie `/c/Projekte/x` liest er unter Windows als `C:\Projekte\x`. Das Suchmuster von Grep ist ein Regex und wird nicht als Pfad geprüft, das von Glob schon.
 - Kein `git push`: Sperrregel `Bash(git push:*)`, derselbe Wächter (fängt auch `git -C x push`), plus Systemanweisung.
 - Geladen wird nur die Projektebene des Zielordners (`settingSources: ['project']`, also dessen `CLAUDE.md` und `.claude/settings.json`). Nichts aus `~/.claude`: keine Nutzer-Einstellungen, Hooks, Plugins, Skills oder MCP-Server (`strictMcpConfig`, eigener `CLAUDE_CONFIG_DIR`).
 
