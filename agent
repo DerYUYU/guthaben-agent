@@ -1,0 +1,5 @@
+#!/usr/bin/env sh
+# Startet den guthaben-agent mit dem API-Schluessel aus Pane (nie aus dem Abo).
+dir=$(cd "$(dirname "$0")" && pwd)
+runpane=${PANE_RUNPANE_BIN:-$HOME/.pane/bin/runpane}
+exec "$runpane" secrets exec --project claude-api --only ANTHROPIC_API_KEY -- node "$dir/src/cli.js" "$@"
