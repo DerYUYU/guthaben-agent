@@ -1,5 +1,10 @@
 #!/usr/bin/env sh
 # Startet den guthaben-agent mit dem API-Schluessel aus Pane (nie aus dem Abo).
+# Bevorzugt das sh-Shim von runpane: runpane.cmd (cmd.exe) schneidet Argumente am
+# ersten Zeilenumbruch ab und verwirft alles danach.
 dir=$(cd "$(dirname "$0")" && pwd)
-runpane=${PANE_RUNPANE_BIN:-$HOME/.pane/bin/runpane}
+pane_dir=${PANE_DIR:-$HOME/.pane}
+case "$pane_dir" in [A-Za-z]:*) pane_dir=$(cygpath -u "$pane_dir" 2>/dev/null || echo "$pane_dir") ;; esac
+runpane=$pane_dir/bin/runpane
+[ -x "$runpane" ] || runpane=${PANE_RUNPANE_BIN:-runpane}
 exec "$runpane" secrets exec --project claude-api --only ANTHROPIC_API_KEY -- node "$dir/src/cli.js" "$@"

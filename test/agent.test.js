@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 
 import os from 'node:os';
 import path from 'node:path';
 import { main, parseOptionen } from '../src/cli.js';
-import { baueUmgebung, baueWaechter, MODELLE, AgentFehler } from '../src/agent.js';
+import { baueUmgebung, baueWaechter, windowsPfad, MODELLE, AgentFehler } from '../src/agent.js';
 import { formatiereKosten, fasseZusammen } from '../src/kosten.js';
 
 const tmp = () => mkdtempSync(path.join(os.tmpdir(), 'guthaben-agent-test-'));
@@ -60,7 +60,7 @@ test('ohne ANTHROPIC_API_KEY bricht der Befehl sofort ab und ruft die API nicht'
 test('Optionen: Standardwerte', () => {
   const cwd = tmp();
   const cfg = parseOptionen(['lege', 'datei', 'an'], cwd);
-  assert.deepEqual(cfg, { aktion: 'auftrag', auftrag: 'lege datei an', ordner: path.resolve(cwd), modell: 'sonnet', budget: 2, maxRunden: 30 });
+  assert.deepEqual(cfg, { aktion: 'auftrag', auftrag: 'lege datei an', quelle: 'text', ordner: path.resolve(cwd), modell: 'sonnet', budget: 2, maxRunden: 30 });
 });
 
 test('Optionen: eigene Werte und Fehler', () => {
@@ -208,4 +208,67 @@ test('Wächter: Dateien außerhalb des Ordners und git push werden verweigert', 
   assert.ok(nein(await frage('Glob', { pattern: '*.js', path: path.dirname(ordner) })));
   assert.ok(nein(await frage('Bash', { command: 'git push origin main' })));
   assert.ok(nein(await frage('Bash', { command: 'cd x && git -C . push --force' })));
+});
+
+test('--auftrag-datei: mehrzeiliger UTF-8-Auftrag kommt vollständig an, Optionen danach gelten', async () => {
+  const { query, aufrufe } = fakeQuery([INIT, ERFOLG]);
+  const { env } = umgebung();
+  const ordner = tmp();
+  const text = 'Titelzeile mit Ümlauten\n\n- Punkt eins\r\n- Punkt zwei';
+  const datei = path.join(ordner, 'auftrag.md');
+  writeFileSync(datei, `\uFEFF${text}\n`, 'utf8');
+  const r = await lauf(['--auftrag-datei', datei, '--ordner', ordner, '--max-runden', '60'], { env, query });
+  assert.equal(r.code, 0);
+  assert.equal(aufrufe[0].prompt, text);
+  assert.equal(aufrufe[0].options.maxTurns, 60);
+  assert.match(r.aus, /max\. 60 Runden/);
+  assert.match(r.aus, /Auftrag \(4 Zeilen, \d+ Zeichen\): Titelzeile mit Ümlauten - Punkt eins - Punkt zwei/);
+  assert.equal(r.err, '');
+});
+
+test('--auftrag-datei: Fehlerfälle', () => {
+  const cwd = tmp();
+  writeFileSync(path.join(cwd, 'a.txt'), 'Auftrag');
+  writeFileSync(path.join(cwd, 'leer.txt'), '\uFEFF \n');
+  assert.equal(parseOptionen(['--auftrag-datei', 'a.txt'], cwd).quelle, 'datei');
+  assert.throws(() => parseOptionen(['text', '--auftrag-datei', 'a.txt'], cwd), /nicht beides/);
+  assert.throws(() => parseOptionen(['--auftrag-datei', 'fehlt.txt'], cwd), /nicht lesbar/);
+  assert.throws(() => parseOptionen(['--auftrag-datei', 'leer.txt'], cwd), /leer/);
+});
+
+test('Kopf zeigt die ersten 80 Zeichen und die Zeilenzahl, Warnung bei Zeilenumbruch im Text-Auftrag', async () => {
+  const { query } = fakeQuery([INIT, ERFOLG]);
+  const { env } = umgebung();
+  const lang = `${'x'.repeat(100)}\nzweite Zeile`;
+  const r = await lauf([lang], { env, query });
+  const kopf = r.aus.split('\n').find((z) => z.startsWith('Auftrag ('));
+  assert.equal(kopf, `Auftrag (2 Zeilen, ${lang.length} Zeichen): ${'x'.repeat(79)}…`);
+  assert.match(r.err, /Warnung: Der Auftrag enthält Zeilenumbrüche.*--auftrag-datei/);
+  const einzeilig = await lauf(['kurz'], { env, query: fakeQuery([INIT, ERFOLG]).query });
+  assert.match(einzeilig.aus, /Auftrag \(1 Zeile, 4 Zeichen\): kurz\n/);
+  assert.equal(einzeilig.err, '');
+});
+
+test('windowsPfad: Git-Bash-Pfade unter Windows, sonst unverändert', () => {
+  assert.equal(windowsPfad('/c/Projekte/x', 'win32'), 'C:/Projekte/x');
+  assert.equal(windowsPfad('/d', 'win32'), 'D:/');
+  assert.equal(windowsPfad('/tmp/x', 'win32'), '/tmp/x');
+  assert.equal(windowsPfad('C:\\x', 'win32'), 'C:\\x');
+  assert.equal(windowsPfad('/c/Projekte/x', 'linux'), '/c/Projekte/x');
+});
+
+test('Wächter: Grep-Muster sind keine Pfade, Git-Bash-Pfade im Ordner sind erlaubt', { skip: process.platform !== 'win32' && 'nur unter Windows' }, async () => {
+  const ordner = tmp();
+  const w = baueWaechter(ordner);
+  const frage = (tool_name, tool_input) => w({ hook_event_name: 'PreToolUse', tool_name, tool_input });
+  const nein = (r) => r.hookSpecificOutput?.permissionDecision === 'deny';
+  const posix = (p) => p.replace(/^([A-Za-z]):/, (_, l) => `/${l.toLowerCase()}`).replaceAll('\\', '/');
+  assert.ok(!nein(await frage('Grep', { pattern: 'x', path: posix(ordner) })));
+  assert.ok(!nein(await frage('Grep', { pattern: 'x', path: `${posix(ordner)}/src` })));
+  assert.ok(!nein(await frage('Read', { file_path: `${posix(ordner)}/a.txt` })));
+  assert.ok(!nein(await frage('Grep', { pattern: '\\bwort\\b' })));
+  assert.ok(!nein(await frage('Grep', { pattern: '/api/v1' })));
+  assert.ok(!nein(await frage('Glob', { pattern: `${posix(ordner)}/**/*.js` })));
+  assert.ok(nein(await frage('Grep', { pattern: 'x', path: posix(path.dirname(ordner)) })));
+  assert.ok(nein(await frage('Glob', { pattern: `${posix(path.dirname(ordner))}/**` })));
 });
