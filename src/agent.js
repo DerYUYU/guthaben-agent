@@ -57,8 +57,15 @@ export function baueUmgebung(env, configDir) {
   return neu;
 }
 
+/** Unter Windows Git-Bash-Pfade wie /c/Projekte/x als C:/Projekte/x lesen. */
+export function windowsPfad(p, plattform = process.platform) {
+  if (plattform !== 'win32') return p;
+  const m = /^\/([a-zA-Z])(?=\/|$)(.*)$/.exec(p);
+  return m ? `${m[1].toUpperCase()}:${m[2] || '/'}` : p;
+}
+
 function liegtIn(wurzel, pfad) {
-  const rel = path.relative(wurzel, path.resolve(wurzel, pfad));
+  const rel = path.relative(wurzel, path.resolve(wurzel, windowsPfad(pfad)));
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
@@ -76,7 +83,8 @@ export function baueWaechter(ordner) {
       return verweigere('git push ist für diesen Agenten gesperrt.');
     }
     const pfade = [t.file_path, t.path, t.notebook_path];
-    if (typeof t.pattern === 'string' && path.isAbsolute(t.pattern)) pfade.push(t.pattern);
+    // nur bei Glob ist pattern ein Pfadmuster; bei Grep ist es ein Regex (z. B. \bwort)
+    if (input.tool_name === 'Glob' && typeof t.pattern === 'string' && path.isAbsolute(windowsPfad(t.pattern))) pfade.push(t.pattern);
     const draussen = pfade.find((p) => typeof p === 'string' && p !== '' && !liegtIn(wurzel, p));
     return draussen ? verweigere(`Pfad außerhalb des Arbeitsordners: ${draussen}`) : {};
   };
@@ -113,7 +121,7 @@ const kuerze = (text, max) => {
 function beschreibeWerkzeug(name, input = {}, ordner) {
   const pfad = input.file_path ?? input.path ?? input.notebook_path;
   if (typeof pfad === 'string') {
-    const rel = path.relative(ordner, path.resolve(ordner, pfad));
+    const rel = path.relative(ordner, path.resolve(ordner, windowsPfad(pfad)));
     return `${name} ${rel.startsWith('..') ? pfad : rel || '.'}`;
   }
   if (input.command) return `${name} ${kuerze(input.command, 80)}`;
@@ -152,6 +160,8 @@ export async function fuehreAus(cfg, { query, env = process.env, schreib = (s) =
   const optionen = baueSdkOptionen(cfg, { env: baueUmgebung(env, configDir), abortController, waechter: baueWaechter(cfg.ordner) });
 
   schreib(`Agent: ${optionen.model} in ${cfg.ordner}, Budget ${cfg.budget} $, max. ${cfg.maxRunden} Runden\n`);
+  const zeilen = cfg.auftrag.split(/\r?\n/).length;
+  schreib(`Auftrag (${zeilen} ${zeilen === 1 ? 'Zeile' : 'Zeilen'}, ${cfg.auftrag.length} Zeichen): ${kuerze(cfg.auftrag, 80)}\n`);
 
   let ergebnis = 'abgebrochen';
   let kosten = 0;
