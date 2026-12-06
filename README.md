@@ -36,7 +36,7 @@ Every run is appended to `%USERPROFILE%\.guthaben-agent\laeufe.jsonl` with model
 4. At runtime the SDK's `init` message must report `apiKeySource = ANTHROPIC_API_KEY`, otherwise the run is aborted.
 5. `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` keeps the key out of the agent's shell commands.
 
-The key itself comes from a secret store ([Pane](https://runpane.com) secrets via `runpane secrets exec`) and only lives in the environment of that one process; it is never printed, logged or written to disk.
+The key itself comes from a secret store (Pane secrets via `runpane secrets exec`) and only lives in the environment of that one process; it is never printed, logged or written to disk.
 
 ## Setup
 
