@@ -1,92 +1,60 @@
 # guthaben-agent
 
-Coding-Agent auf dem Claude Agent SDK, der aus dem API-Guthaben zahlt statt aus dem Abo-Wochenlimit.
+A small coding agent on the [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview) that pays from **API credits** instead of the weekly limit of a Claude subscription.
 
-Ein Befehl, ein Auftrag, ein Projektordner: `agent "<auftrag>"` lässt Claude im angegebenen Ordner lesen, suchen, Dateien ändern und Befehle ausführen. Abgerechnet wird über `ANTHROPIC_API_KEY` (API-Guthaben der Organisation), nie über die Claude-Abo-Anmeldung.
+One command, one task, one project folder: `agent "<task>"` lets Claude read, search, edit files and run commands in that folder, with a hard cost limit per task and a cost log. I use it to hand off well-scoped build and test jobs from my main Claude Code session, which only writes the brief and checks the result.
 
-## Einrichtung
-
-1. Node 20 oder neuer, dann im Repo:
-   ```
-   npm install
-   ```
-2. API-Schlüssel als Pane-Geheimnis anlegen: Projekt `claude-api`, Name `ANTHROPIC_API_KEY`
-   (Pane → Einstellungen → Secrets). Prüfen mit `runpane secrets list`.
-3. Repo-Ordner in den `PATH` aufnehmen, dann ist `agent` überall aufrufbar:
-   - Windows (cmd, PowerShell): `agent.cmd`
-   - Git Bash: `agent` (Shellskript)
-
-Beide Startskripte rufen `runpane secrets exec --project claude-api --only ANTHROPIC_API_KEY -- node src/cli.js …` auf. Das Git-Bash-Skript nimmt dafür das sh-Shim `~/.pane/bin/runpane`, nicht `runpane.cmd`. Der Schlüssel landet nur in der Umgebung dieses einen Prozesses, er wird nie ausgegeben, protokolliert oder in Dateien geschrieben.
-
-## Benutzung
+## Usage
 
 ```
-agent "<auftrag>" [--ordner <pfad>] [--modell sonnet|opus|haiku] [--budget <dollar>] [--max-runden <n>]
-agent --auftrag-datei <pfad> [Optionen]
-agent --kosten
+agent "<task>" [--ordner <path>] [--modell sonnet|opus|haiku] [--budget <dollars>] [--max-runden <n>]
+agent --auftrag-datei <file> [options]     # multi-line task from a UTF-8 file
+agent --kosten                             # spend today, this month, in total, last 20 runs
 ```
 
-| Option | Standard | Bedeutung |
+| Option | Default | Meaning |
 |---|---|---|
-| `--auftrag-datei` | | Auftrag aus einer UTF-8-Datei statt als Text, für mehrzeilige Aufträge; schließt den Text-Auftrag aus |
-| `--ordner` | aktueller Ordner | Arbeitsordner, in dem der Agent arbeitet |
-| `--modell` | `sonnet` | `sonnet` = claude-sonnet-5-5, `opus` = claude-opus-5-5, `haiku` = claude-haiku-5-5 |
-| `--budget` | `2` | harte Kostengrenze in $ je Auftrag (SDK-Option `maxBudgetUsd`) |
-| `--max-runden` | `30` | höchstens so viele Runden (SDK-Option `maxTurns`) |
-| `--kosten` | | Summe heute, diesen Monat, gesamt und die letzten 20 Läufe |
+| `--ordner` | current folder | working folder of the agent |
+| `--modell` | `sonnet` | `sonnet`, `opus` or `haiku` (Claude 5.5 family) |
+| `--budget` | `2` | hard cost limit in USD per task (SDK `maxBudgetUsd`) |
+| `--max-runden` | `30` | maximum number of turns (SDK `maxTurns`) |
+| `--auftrag-datei` | | read the task from a file (cmd.exe cuts arguments at the first line break) |
 
-Beispiele:
+Every run is appended to `%USERPROFILE%\.guthaben-agent\laeufe.jsonl` with model, folder, task, cost, tokens and result.
 
-```
-agent "Schreib Tests für src/kosten.js und lass sie laufen" --ordner C:\Projekte\mein-projekt
-agent "Benenne die Funktion foo in bar um, überall" --modell haiku --budget 0.5
-agent "Finde den Fehler in der Anmeldung und behebe ihn" --modell opus --budget 5 --max-runden 60
-agent --auftrag-datei C:\Projekte\mein-projekt\auftrag.md --ordner C:\Projekte\mein-projekt --max-runden 60
-agent --kosten
-```
+## Guard rails
 
-**Mehrzeilige Aufträge immer über `--auftrag-datei`.** `agent.cmd` läuft über cmd.exe, und cmd.exe schneidet ein Argument am ersten Zeilenumbruch ab und verwirft alles dahinter, auch die folgenden Optionen. Das Git-Bash-Skript `agent` reicht Zeilenumbrüche zwar korrekt weiter, die Datei ist aber auf beiden Wegen sicher. Enthält ein Text-Auftrag Zeilenumbrüche, warnt `agent`.
+- Tools: Read, Write, Edit, Glob, Grep and Bash, allowed without prompts; everything else is denied.
+- A PreToolUse hook blocks file tools outside the working folder (Git Bash paths like `/c/x` are understood) and blocks `git push` in any form.
+- Only the target folder's project settings are loaded, nothing from `~/.claude`: no user hooks, plugins, skills or MCP servers.
 
-Im Kopf der Ausgabe stehen Modell, Ordner, Budget, Rundenzahl sowie Zeilenzahl, Länge und die ersten 80 Zeichen des Auftrags. So sieht man sofort, ob er vollständig angekommen ist. Während des Laufs steht im Terminal knapp, welches Werkzeug auf welche Datei zugreift. Am Ende kommen der Ergebnistext, die Kosten in $ und die Tokens.
+## Why it never bills the subscription
 
-Exit-Codes: `0` erledigt, `1` abgebrochen oder Budget erreicht, `2` Aufruffehler (z. B. kein Schlüssel, falsche Option).
+1. Without `ANTHROPIC_API_KEY` it stops before the SDK is even loaded.
+2. The Claude Code process gets a scrubbed environment: every `ANTHROPIC_*` and `CLAUDE_CODE_*` variable except the API key is removed (OAuth token, auth token, Bedrock/Vertex switches, base URL).
+3. `CLAUDE_CONFIG_DIR` points to a folder without stored credentials, so the subscription login is never found.
+4. At runtime the SDK's `init` message must report `apiKeySource = ANTHROPIC_API_KEY`, otherwise the run is aborted.
+5. `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` keeps the key out of the agent's shell commands.
 
-## Protokoll
+The key itself comes from a secret store ([Pane](https://runpane.com) secrets via `runpane secrets exec`) and only lives in the environment of that one process; it is never printed, logged or written to disk.
 
-Jeder Lauf wird als eine Zeile in `%USERPROFILE%\.guthaben-agent\laeufe.jsonl` angehängt:
+## Setup
 
-```json
-{"zeit":"2026-12-05T22:40:00.000Z","ordner":"C:\\Projekte\\x","modell":"claude-haiku-5-5","auftrag":"…","kosten_usd":0.0123,"tokens":{"eingabe":100,"ausgabe":50,"cache_lesen":10,"cache_schreiben":5},"ergebnis":"ok"}
-```
+1. Node 20+, then `npm install`.
+2. Store the API key as a Pane secret (project `claude-api`, name `ANTHROPIC_API_KEY`), or adapt `agent` / `agent.cmd` to your own secret store.
+3. Put the repo folder on your `PATH` and call `agent` (Git Bash) or `agent.cmd` (cmd, PowerShell).
 
-`ergebnis` ist `ok`, `abgebrochen` oder `budget`. Die Kosten sind die Schätzung des SDK (`total_cost_usd`), keine Rechnung; maßgeblich bleibt die Abrechnung in der Claude Console.
+## Limits
 
-## Was der Agent darf
-
-- Werkzeuge: Read, Write, Edit, Glob, Grep, Bash. Freigegeben ohne Rückfrage (`permissionMode: 'dontAsk'` mit diesen sechs als erlaubt); alles andere wird verweigert, nie nachgefragt.
-- Dateiwerkzeuge nur im Arbeitsordner: Ein eigener PreToolUse-Wächter verweigert Pfade außerhalb. Git-Bash-Pfade wie `/c/Projekte/x` liest er unter Windows als `C:\Projekte\x`. Das Suchmuster von Grep ist ein Regex und wird nicht als Pfad geprüft, das von Glob schon.
-- Kein `git push`: Sperrregel `Bash(git push:*)`, derselbe Wächter (fängt auch `git -C x push`), plus Systemanweisung.
-- Geladen wird nur die Projektebene des Zielordners (`settingSources: ['project']`, also dessen `CLAUDE.md` und `.claude/settings.json`). Nichts aus `~/.claude`: keine Nutzer-Einstellungen, Hooks, Plugins, Skills oder MCP-Server (`strictMcpConfig`, eigener `CLAUDE_CONFIG_DIR`).
-
-## Warum nie das Abo bezahlt
-
-1. Ohne `ANTHROPIC_API_KEY` bricht `agent` sofort ab, bevor das SDK überhaupt geladen wird.
-2. Der Claude-Code-Prozess des SDK bekommt eine bereinigte Umgebung: Alle `ANTHROPIC_*`- und `CLAUDE_CODE_*`-Variablen außer `ANTHROPIC_API_KEY` werden entfernt (u. a. `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK/VERTEX/FOUNDRY`, `ANTHROPIC_PROFILE`, `ANTHROPIC_BASE_URL`).
-3. `CLAUDE_CONFIG_DIR` zeigt auf `%USERPROFILE%\.guthaben-agent\claude-config`. Dort liegt keine `.credentials.json`, die Abo-Anmeldung aus `%USERPROFILE%\.claude` wird also gar nicht gefunden. Liegt dort doch eine, bricht `agent` ab.
-4. Laut Vorrangliste der Claude-Code-Anmeldung steht `ANTHROPIC_API_KEY` vor `CLAUDE_CODE_OAUTH_TOKEN` und vor der Abo-Anmeldung aus `/login`; im nicht-interaktiven Betrieb wird der Schlüssel immer benutzt, wenn er gesetzt ist (https://code.claude.com/docs/en/authentication, Abschnitt „Authentication precedence“).
-5. Kontrolle zur Laufzeit: Meldet die `init`-Nachricht des SDK als `apiKeySource` etwas anderes als `ANTHROPIC_API_KEY`, wird der Lauf sofort abgebrochen.
-6. `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` nimmt den Schlüssel aus der Umgebung der Bash-Befehle des Agenten.
-
-## Grenzen
-
-- Bash läuft unter nativem Windows ohne Sandbox (die Claude-Code-Sandbox gibt es nur für macOS, Linux und WSL2). Der Wächter sperrt Dateiwerkzeuge außerhalb des Ordners, Bash-Befehle können aber technisch überall lesen und schreiben. Nur auf eigene Projekte loslassen.
-- Hooks aus `.claude/settings.json` des Zielordners werden mitgeladen (Projektebene).
-- `--budget` wird vom SDK nach jeder Antwort geprüft; der letzte Schritt kann die Grenze leicht überschreiten.
+- On native Windows, Bash runs without a sandbox: the guard covers file tools, but shell commands could technically touch other folders. Only point it at your own projects.
+- The budget is checked after each response, so the last step can overshoot slightly.
 
 ## Tests
 
-```
-npm test
-```
+`npm test` runs without the real API; the SDK `query` function is replaced by a fake.
 
-Die Tests laufen ohne echte API: Das SDK wird durch eine nachgebaute `query`-Funktion ersetzt.
+The original, more detailed German documentation is in [README.de.md](README.de.md).
+
+## License
+
+MIT
