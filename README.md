@@ -4,6 +4,10 @@ A small coding agent on the [Claude Agent SDK](https://code.claude.com/docs/en/a
 
 One command, one task, one project folder: `agent "<task>"` lets Claude read, search, edit files and run commands in that folder, with a hard cost limit per task and a cost log. I use it to hand off well-scoped build and test jobs from my main Claude Code session, which only writes the brief and checks the result.
 
+![Demo: the agent fixes a failing test in a small project for a fraction of a cent](docs/demo.gif)
+
+<sub>A real run with Claude Haiku on a small example project: 6 tool calls, all tests green, cost 0.0023 USD. Only the folder path is shortened. The status lines are German: <i>Ergebnis</i> = result, <i>Kosten</i> = cost.</sub>
+
 ## Usage
 
 ```
