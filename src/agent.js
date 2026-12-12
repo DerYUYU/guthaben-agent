@@ -113,7 +113,7 @@ export function baueSdkOptionen(cfg, { env, abortController, waechter }) {
   };
 }
 
-const kuerze = (text, max) => {
+export const kuerze = (text, max) => {
   const flach = String(text).replace(/\s+/g, ' ').trim();
   return flach.length > max ? `${flach.slice(0, max - 1)}…` : flach;
 };
@@ -143,7 +143,7 @@ export function zaehleTokens(modelUsage = {}) {
 const summe = (t) => t.eingabe + t.ausgabe + t.cache_lesen + t.cache_schreiben;
 
 /**
- * Führt einen Auftrag aus. Gibt { ergebnis, kosten, tokens, text } zurück,
+ * Führt einen Auftrag aus. Gibt { ergebnis, kosten, tokens, text, fehler? } zurück,
  * ergebnis ist 'ok', 'budget' oder 'abgebrochen'.
  */
 export async function fuehreAus(cfg, { query, env = process.env, schreib = (s) => process.stdout.write(s), jetzt = () => new Date() }) {
@@ -198,6 +198,7 @@ export async function fuehreAus(cfg, { query, env = process.env, schreib = (s) =
 
   const zeile = {
     zeit: jetzt().toISOString(),
+    anbieter: 'claude',
     ordner: cfg.ordner,
     modell: optionen.model,
     auftrag: kuerze(cfg.auftrag, 120),
@@ -214,5 +215,5 @@ export async function fuehreAus(cfg, { query, env = process.env, schreib = (s) =
     `\nErgebnis: ${ergebnis} | Kosten: ${kosten.toFixed(4)} $ | Tokens: ${summe(tokens)} ` +
       `(ein ${tokens.eingabe}, aus ${tokens.ausgabe}, Cache lesen ${tokens.cache_lesen}, schreiben ${tokens.cache_schreiben})\n`,
   );
-  return { ergebnis, kosten, tokens, text };
+  return { ergebnis, kosten, tokens, text, fehler: fehler?.message };
 }
