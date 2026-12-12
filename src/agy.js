@@ -33,7 +33,11 @@ export const AGY_ANBIETER = {
   antigravity: { name: 'Claude über Antigravity', stufen: ANTIGRAVITY_STUFEN, standardModell: 'sonnet', modellId: (modell, aufwand) => `claude-${modell}-5-5-${aufwand}`, cacheInEingabe: false },
 };
 
-const anbieterVon = (cfg) => AGY_ANBIETER[cfg.anbieter ?? 'gemini'];
+const anbieterVon = (cfg) => {
+  const schluessel = cfg.anbieter ?? 'gemini';
+  if (!Object.hasOwn(AGY_ANBIETER, schluessel)) throw new AgentFehler(`Unbekannter Anbieter für agy: ${schluessel}`);
+  return AGY_ANBIETER[schluessel];
+};
 export const agyModellId = (cfg) => anbieterVon(cfg).modellId(cfg.modell, cfg.aufwand);
 
 // Im Planungsmodus versucht das Modell sonst Dateien per Bash zu lesen, wird verweigert und antwortet leer.
@@ -244,7 +248,8 @@ export function werteAus(p, zeitlimitS, name = 'Das Modell') {
  * Einheitlicher Verbrauch: eingabe enthält immer den Cache, ausgabe das Denken. Bei Gemini steckt der Cache
  * schon in input_tokens; bei Claude über Antigravity kommt er dazu (cacheInEingabe false).
  */
-export function agyVerbrauch(usage = {}, cacheInEingabe = true) {
+export function agyVerbrauch(usage, cacheInEingabe = true) {
+  usage ??= {}; // agy kann "usage": null liefern, z. B. bei Fehlerantworten
   return {
     eingabe: (usage.input_tokens ?? 0) + (cacheInEingabe ? 0 : (usage.cache_read_tokens ?? 0)),
     ausgabe: usage.output_tokens ?? 0,

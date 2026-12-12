@@ -183,3 +183,8 @@ test('Verbrauch: bei Claude über Antigravity zählt der Cache zur Eingabe dazu,
   assert.equal(g.tokens.eingabe, 6759);
   assert.equal(a.tokens.eingabe, 15594);
 });
+
+test('agyVerbrauch verträgt "usage": null aus agy', () => {
+  assert.deepEqual(agyVerbrauch(null, false), { eingabe: 0, ausgabe: 0, denken: 0, cache_lesen: 0 });
+  assert.deepEqual(agyVerbrauch(undefined), { eingabe: 0, ausgabe: 0, denken: 0, cache_lesen: 0 });
+});
