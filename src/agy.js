@@ -1,4 +1,5 @@
-// Zweiter Anbieter: Gemini über die Antigravity CLI `agy` (Abo-Kontingent, kein API-Schlüssel).
+// Anbieter über die Antigravity CLI `agy` (Abo-Kontingent, kein API-Schlüssel): gemini und antigravity
+// (Claude-Modelle in Antigravity). Beide nutzen genau denselben Weg, nur Modell und Anbieterkennung unterscheiden sich.
 // agy läuft immer im Planungsmodus in einem frisch angelegten, leeren Temp-Ordner und ohne Shell.
 // Die Startfunktion kommt von außen herein, damit die Tests agy nachbauen können.
 import { spawn, spawnSync } from 'node:child_process';
@@ -16,7 +17,22 @@ export const GEMINI_STUFEN = {
 
 export const geminiModellId = (modell, aufwand) => `gemini-4-${modell}-${aufwand}`;
 
-// Im Planungsmodus versucht Gemini sonst Dateien per Bash zu lesen, wird verweigert und antwortet leer.
+/** Erlaubte Aufwandsstufen der Claude-Modelle in Antigravity (agy models: claude-<modell>-5-5-<aufwand>, kein xhigh). */
+export const ANTIGRAVITY_STUFEN = {
+  opus: ['low', 'medium', 'high'],
+  sonnet: ['low', 'medium', 'high'],
+};
+
+/** Die Anbieter über agy: Anzeigename, Modelle mit Stufen, Standardmodell und Abbildung auf die agy-Modell-ID. */
+export const AGY_ANBIETER = {
+  gemini: { name: 'Gemini', stufen: GEMINI_STUFEN, standardModell: 'neon', modellId: geminiModellId },
+  antigravity: { name: 'Claude über Antigravity', stufen: ANTIGRAVITY_STUFEN, standardModell: 'sonnet', modellId: (modell, aufwand) => `claude-${modell}-5-5-${aufwand}` },
+};
+
+const anbieterVon = (cfg) => AGY_ANBIETER[cfg.anbieter ?? 'gemini'];
+export const agyModellId = (cfg) => anbieterVon(cfg).modellId(cfg.modell, cfg.aufwand);
+
+// Im Planungsmodus versucht das Modell sonst Dateien per Bash zu lesen, wird verweigert und antwortet leer.
 export const VORSATZ = 'Nutze keine Werkzeuge und lies keine Dateien. Alles Nötige steht in diesem Auftrag.';
 
 const KONTINGENT = /quota|rate.?limit|resource.?exhausted|exhausted|limit (reached|exceeded)|\b429\b/i;
@@ -30,7 +46,7 @@ export const agyDatei = (plattform = process.platform) => (plattform === 'win32'
  * Bewusst über -p und nicht über stdin: Bei agy 1.5.30 ließ sich nicht nachweisen, dass --mode plan
  * für einen Auftrag aus stdin gilt. Kein --disable-slash-commands: das hebt den Planungsmodus auf.
  */
-export const geminiArgs = (cfg) => ['-p', `${VORSATZ}\n\n${cfg.auftrag}`, '--mode', 'plan', '--model', geminiModellId(cfg.modell, cfg.aufwand), '--output-format', 'json'];
+export const agyArgs = (cfg) => ['-p', `${VORSATZ}\n\n${cfg.auftrag}`, '--mode', 'plan', '--model', agyModellId(cfg), '--output-format', 'json'];
 
 /** Windows nimmt je Prozessstart höchstens so viele Zeichen (gemessen: 32.766 geht, 32.767 scheitert mit ENAMETOOLONG). */
 export const MAX_BEFEHLSZEILE = 32766;
@@ -62,10 +78,10 @@ export function befehlszeilenLaenge(datei, args) {
 /** Zu lange Aufträge sind ein Eingabefehler, bevor irgendetwas startet. Andere Systeme melden die Grenze erst beim Start. */
 export function pruefeAuftragsLaenge(cfg, plattform = process.platform) {
   if (plattform !== 'win32') return;
-  const zuViel = befehlszeilenLaenge(agyDatei(plattform), geminiArgs(cfg)) - MAX_BEFEHLSZEILE;
+  const zuViel = befehlszeilenLaenge(agyDatei(plattform), agyArgs(cfg)) - MAX_BEFEHLSZEILE;
   if (zuViel > 0) {
     throw new AgentFehler(
-      `Der Auftrag ist für Gemini zu lang: ${cfg.auftrag.length} Zeichen, das sind ${zuViel} zu viel. ` +
+      `Der Auftrag ist für ${anbieterVon(cfg).name} zu lang: ${cfg.auftrag.length} Zeichen, das sind ${zuViel} zu viel. ` +
         `Die Windows-Kommandozeile fasst je Aufruf ${MAX_BEFEHLSZEILE} Zeichen (Anführungszeichen zählen doppelt). ` +
         'Auftrag kürzen oder teilen, oder --anbieter claude nehmen.',
     );
@@ -83,7 +99,7 @@ const GEHEIM = /TOKEN|SECRET|PASSWOR[DT]|PASSWD|CREDENTIAL|APIKEY|(^|_)KEY(_|$)/
  *   oder hängen agy an eine laufende Antigravity-Sitzung. Nur AGY_CA_CERT bleibt (Zertifikat hinter Firmen-Proxy).
  * - Alles, dessen Name nach einem Geheimnis aussieht (Token, Secret, Passwort, Key, Credential).
  */
-export function geminiUmgebung(env) {
+export function agyUmgebung(env) {
   return Object.fromEntries(Object.entries(env).filter(([n]) => /^AGY_CA_CERT$/i.test(n) || !(FREMD.test(n) || GEHEIM.test(n))));
 }
 
@@ -147,10 +163,10 @@ export function starteProzess(datei, args, { cwd, env, zeitlimitS, nachfristMs =
 }
 
 /** Legt einen frischen, leeren Temp-Ordner an, lässt `arbeit` darin laufen und löscht ihn danach, auch bei Fehlern. */
-async function imLeerenOrdner(warne, arbeit) {
+async function imLeerenOrdner(warne, arbeit, kennung = 'agy') {
   let ordner;
   try {
-    ordner = mkdtempSync(path.join(os.tmpdir(), 'guthaben-agent-gemini-'));
+    ordner = mkdtempSync(path.join(os.tmpdir(), `guthaben-agent-${kennung}-`));
   } catch (fehler) {
     return { code: null, stdout: '', stderr: '', zeit: false, fehler };
   }
@@ -188,8 +204,8 @@ function leseJson(text) {
 
 const roh = (p) => kuerze([p.stderr, p.stdout].filter((s) => s && s.trim()).join(' | ') || '(keine Ausgabe)', 500);
 
-/** Ordnet das Ergebnis eines agy-Laufs ein: { status, fehlerart?, text, antwort? }. */
-export function werteAus(p, zeitlimitS) {
+/** Ordnet das Ergebnis eines agy-Laufs ein: { status, fehlerart?, text, antwort? }. `name` steht in den Meldungen. */
+export function werteAus(p, zeitlimitS, name = 'Das Modell') {
   if (p.zeit) return { status: 'fehler', fehlerart: 'zeit', text: `agy hat das Zeitlimit von ${zeitlimitS} s überschritten und wurde beendet. Rohtext: ${roh(p)}` };
   if (p.fehler) {
     const grund = p.fehler.code === 'ENOENT' ? 'agy nicht gefunden (installiert und im PATH?)' : p.fehler.message;
@@ -213,15 +229,15 @@ export function werteAus(p, zeitlimitS) {
   if (!text) {
     const verweigert = (antwort.denied_actions ?? []).map((a) => a.display_name ?? a.action).filter(Boolean);
     if (verweigert.length) {
-      return { status: 'fehler', fehlerart: 'verweigert', text: `Leere Antwort, Gemini wollte Werkzeuge nutzen (verweigert: ${verweigert.join(', ')}). Alles Nötige gehört in den Auftrag.`, antwort };
+      return { status: 'fehler', fehlerart: 'verweigert', text: `Leere Antwort, ${name} wollte Werkzeuge nutzen (verweigert: ${verweigert.join(', ')}). Alles Nötige gehört in den Auftrag.`, antwort };
     }
-    return { status: 'fehler', fehlerart: 'leer', text: 'Gemini hat eine leere Antwort geliefert (trotz Status SUCCESS).', antwort };
+    return { status: 'fehler', fehlerart: 'leer', text: `${name} hat eine leere Antwort geliefert (trotz Status SUCCESS).`, antwort };
   }
   return { status: 'ok', text, antwort };
 }
 
 /** Laut agy gilt total_tokens = input_tokens + output_tokens: Cache steckt in der Eingabe, Denken in der Ausgabe. */
-export function geminiVerbrauch(usage = {}) {
+export function agyVerbrauch(usage = {}) {
   return {
     eingabe: usage.input_tokens ?? 0,
     ausgabe: usage.output_tokens ?? 0,
@@ -231,26 +247,28 @@ export function geminiVerbrauch(usage = {}) {
 }
 
 /**
- * Führt einen Auftrag mit Gemini aus und gibt das einheitliche Ergebnis zurück:
+ * Führt einen Auftrag über agy aus (cfg.anbieter: gemini oder antigravity) und gibt das einheitliche Ergebnis zurück:
  * { anbieter, modell, status, fehlerart?, ergebnis, dauer_s, verbrauch, zeitpunkt }.
  */
-export async function fuehreGeminiAus(
+export async function fuehreAgyAus(
   cfg,
   { starte = starteProzess, env = process.env, schreib = (s) => process.stdout.write(s), warne = (s) => process.stderr.write(s), jetzt = () => new Date() } = {},
 ) {
   pruefeAuftragsLaenge(cfg);
-  const modell = geminiModellId(cfg.modell, cfg.aufwand);
+  const anbieter = cfg.anbieter ?? 'gemini';
+  const { name } = AGY_ANBIETER[anbieter];
+  const modell = agyModellId(cfg);
   schreib(`Agent: ${modell} über agy (Planungsmodus, leerer Temp-Ordner), Zeitlimit ${cfg.zeitlimit} s\n`);
   const zeilen = cfg.auftrag.split(/\r?\n/).length;
   schreib(`Auftrag (${zeilen} ${zeilen === 1 ? 'Zeile' : 'Zeilen'}, ${cfg.auftrag.length} Zeichen): ${kuerze(cfg.auftrag, 80)}\n`);
 
   const start = Date.now();
-  const p = await imLeerenOrdner(warne, (ordner) => starte(agyDatei(), geminiArgs(cfg), { cwd: ordner, env: geminiUmgebung(env), zeitlimitS: cfg.zeitlimit }));
+  const p = await imLeerenOrdner(warne, (ordner) => starte(agyDatei(), agyArgs(cfg), { cwd: ordner, env: agyUmgebung(env), zeitlimitS: cfg.zeitlimit }), anbieter);
   if (['ENAMETOOLONG', 'E2BIG'].includes(p.fehler?.code)) {
-    throw new AgentFehler(`Der Auftrag ist für Gemini zu lang (${cfg.auftrag.length} Zeichen): Das Betriebssystem nimmt ihn nicht als Argument an. Auftrag kürzen oder teilen, oder --anbieter claude nehmen.`);
+    throw new AgentFehler(`Der Auftrag ist für ${name} zu lang (${cfg.auftrag.length} Zeichen): Das Betriebssystem nimmt ihn nicht als Argument an. Auftrag kürzen oder teilen, oder --anbieter claude nehmen.`);
   }
-  const a = werteAus(p, cfg.zeitlimit);
-  const verbrauch = geminiVerbrauch(a.antwort?.usage);
+  const a = werteAus(p, cfg.zeitlimit, name);
+  const verbrauch = agyVerbrauch(a.antwort?.usage);
   const dauer = typeof a.antwort?.duration_seconds === 'number' && a.antwort.duration_seconds > 0 ? a.antwort.duration_seconds : (Date.now() - start) / 1000;
   const zeitpunkt = jetzt().toISOString();
 
@@ -258,7 +276,7 @@ export async function fuehreGeminiAus(
   try {
     const daten = datenOrdner(env);
     mkdirSync(daten, { recursive: true });
-    const zeile = { zeit: zeitpunkt, anbieter: 'gemini', modell, auftrag: kuerze(cfg.auftrag, 120), kosten_usd: 0, tokens: verbrauch, ergebnis: a.fehlerart ?? 'ok' };
+    const zeile = { zeit: zeitpunkt, anbieter, modell, auftrag: kuerze(cfg.auftrag, 120), kosten_usd: 0, tokens: verbrauch, ergebnis: a.fehlerart ?? 'ok' };
     appendFileSync(path.join(daten, 'laeufe.jsonl'), `${JSON.stringify(zeile)}\n`);
   } catch (e) {
     warne(`Warnung: Kostenliste nicht schreibbar (${e.code ?? e.message}), dieser Lauf fehlt dort.\n`);
@@ -269,7 +287,7 @@ export async function fuehreGeminiAus(
   schreib(`\nErgebnis: ${a.fehlerart ?? 'ok'} | Dauer: ${dauer.toFixed(1)} s | Tokens: ${v.eingabe + v.ausgabe} (ein ${v.eingabe}, davon Cache ${v.cache_lesen}; aus ${v.ausgabe}, davon denken ${v.denken})\n`);
 
   return {
-    anbieter: 'gemini',
+    anbieter,
     modell,
     status: a.status,
     ...(a.fehlerart && { fehlerart: a.fehlerart }),
@@ -294,7 +312,7 @@ export function topfAnbieter(name = '') {
  * Nicht erreichbar: fehler ist ein Text und gruppen leer. Erreichbar: fehler ist null.
  */
 export async function leseKontingent({ starte = starteProzess, env = process.env, warne = (s) => process.stderr.write(s) } = {}) {
-  const p = await imLeerenOrdner(warne, (ordner) => starte(agyDatei(), ['usage', '--json'], { cwd: ordner, env: geminiUmgebung(env), zeitlimitS: 30 }));
+  const p = await imLeerenOrdner(warne, (ordner) => starte(agyDatei(), ['usage', '--json'], { cwd: ordner, env: agyUmgebung(env), zeitlimitS: 30 }));
   const a = werteAus(p, 30);
   const gruppen = a.antwort?.command?.data?.groups;
   if (a.fehlerart && a.fehlerart !== 'leer') return { erreichbar: false, fehler: a.text, gruppen: [] };

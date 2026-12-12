@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// agent "<auftrag>" [--anbieter claude|gemini] [Optionen]
+// agent "<auftrag>" [--anbieter claude|gemini|antigravity] [Optionen]
 // agent --kosten | agent --stand [--json]
 import { parseArgs } from 'node:util';
 import { statSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { MODELLE, AgentFehler, datenOrdner, fuehreAus, pruefeSchluessel } from './agent.js';
-import { GEMINI_STUFEN, geminiModellId, fuehreGeminiAus, leseKontingent } from './gemini.js';
+import { AGY_ANBIETER, agyModellId, fuehreAgyAus, leseKontingent } from './agy.js';
 import { leseLaeufe, formatiereKosten, fasseZusammen, formatiereStand } from './kosten.js';
 
 export const HILFE = `Aufruf:
@@ -15,11 +15,11 @@ export const HILFE = `Aufruf:
   agent --kosten
   agent --stand [--json]
 
-Optionen für beide Anbieter:
-  --anbieter <name>     claude | gemini (Standard: claude)
+Optionen für alle Anbieter:
+  --anbieter <name>     claude | gemini | antigravity (Standard: claude)
   --auftrag-datei <pfad> Auftrag aus einer UTF-8-Datei (für mehrzeilige Aufträge;
                         über agent.cmd geht bei Text alles nach dem ersten Zeilenumbruch verloren)
-  --ergebnis-datei <pfad> Ergebnis zusätzlich als JSON in diese Datei (gleiches Format für beide):
+  --ergebnis-datei <pfad> Ergebnis zusätzlich als JSON in diese Datei (gleiches Format für alle):
                         {anbieter, modell, status: ok|fehler, fehlerart?, ergebnis, dauer_s, verbrauch, zeitpunkt}.
                         Eine alte Datei wird zu Beginn gelöscht; der Ordner muss schon da sein.
 
@@ -35,10 +35,19 @@ Auftrag, unter Windows höchstens rund 32.600 Zeichen):
   --aufwand <stufe>     low | medium | high | xhigh (Standard: medium; carbon ohne xhigh)
   --zeitlimit <s>       Sekunden, dann wird agy samt Unterprozessen beendet (Standard: 300)
 
+Nur --anbieter antigravity (Claude-Modelle über agy, Abo-Kontingent "Claude and GPT models";
+gleicher Weg und gleiche Grenzen wie gemini; Antigravity verlangt dafür eingeschaltete
+Datenerfassung: der Auftrag geht an Google, nur unkritische Inhalte):
+  --modell <name>       opus | sonnet (Standard: sonnet)
+  --aufwand <stufe>     low | medium | high (Standard: medium)
+  --zeitlimit <s>       wie bei gemini (Standard: 300)
+
 Übersichten:
-  --kosten              Übersicht der bisherigen Läufe beider Anbieter
-  --stand               Gemini-Kontingente und Claude-Kosten heute und im Monat (Exit 0 auch ohne agy)
+  --kosten              Übersicht der bisherigen Läufe aller Anbieter
+  --stand               agy-Kontingente (Gemini und Claude über Antigravity) und Claude-API-Kosten
+                        heute und im Monat (Exit 0 auch ohne agy)
   --json                mit --stand: maschinenlesbar, {zeitpunkt, gemini: {erreichbar, fehler, gruppen},
+                        jede Gruppe mit anbieter (gemini, antigravity oder null),
                         claude: {heute_usd, laeufe_heute, monat_usd, laeufe_monat}}
   --hilfe, -h, --help   diese Hilfe
 
@@ -51,7 +60,8 @@ export const EXIT = { ok: 0, eingabe: 2, anbieter: 3, kontingent: 3, leer: 4, ve
 
 const MAX_ZEITLIMIT_S = 86400;
 const NUR_CLAUDE = ['ordner', 'budget', 'max-runden'];
-const NUR_GEMINI = ['aufwand', 'zeitlimit'];
+const NUR_AGY = ['aufwand', 'zeitlimit'];
+const ANBIETER = ['claude', ...Object.keys(AGY_ANBIETER)];
 
 /** Fehler an der Ergebnisdatei selbst: Dann wird nicht noch einmal versucht, in sie zu schreiben. */
 class ErgebnisDateiFehler extends AgentFehler {}
@@ -103,11 +113,12 @@ export function parseOptionen(argv, cwd = process.cwd()) {
   if (werte.stand) return { aktion: 'stand', json: werte.json };
 
   const anbieter = werte.anbieter ?? 'claude';
-  if (anbieter !== 'claude' && anbieter !== 'gemini') throw new AgentFehler(`Unbekannter Anbieter "${anbieter}", erlaubt: claude, gemini.`);
-  const fremd = (anbieter === 'claude' ? NUR_GEMINI : NUR_CLAUDE).find((o) => werte[o] !== undefined);
+  if (!ANBIETER.includes(anbieter)) throw new AgentFehler(`Unbekannter Anbieter "${anbieter}", erlaubt: ${ANBIETER.join(', ')}.`);
+  const agy = AGY_ANBIETER[anbieter];
+  const fremd = (agy ? NUR_CLAUDE : NUR_AGY).find((o) => werte[o] !== undefined);
   if (fremd) {
-    const grund = anbieter === 'gemini' ? ' Gemini arbeitet ohne Dateizugriff in einem leeren Temp-Ordner und ohne Kosten in Dollar; Inhalte gehören in den Auftrag.' : '';
-    throw new AgentFehler(`--${fremd} gilt nur für --anbieter ${anbieter === 'claude' ? 'gemini' : 'claude'}.${grund}`);
+    const grund = agy ? ` ${agy.name} arbeitet über agy ohne Dateizugriff in einem leeren Temp-Ordner und ohne Kosten in Dollar; Inhalte gehören in den Auftrag.` : '';
+    throw new AgentFehler(`--${fremd} gilt nur für --anbieter ${agy ? 'claude' : 'gemini oder antigravity'}.${grund}`);
   }
 
   let auftrag = positionals.join(' ').trim();
@@ -126,14 +137,14 @@ export function parseOptionen(argv, cwd = process.cwd()) {
   const quelle = datei === undefined ? 'text' : 'datei';
   const ergebnis = werte['ergebnis-datei'] === undefined ? {} : { ergebnisDatei: pruefeErgebnisDatei(werte['ergebnis-datei'], cwd) };
 
-  if (anbieter === 'gemini') {
-    const modell = werte.modell ?? 'neon';
-    if (!Object.hasOwn(GEMINI_STUFEN, modell)) {
-      throw new AgentFehler(`Unbekanntes Gemini-Modell "${modell}", erlaubt: ${Object.keys(GEMINI_STUFEN).join(', ')}.`);
+  if (agy) {
+    const modell = werte.modell ?? agy.standardModell;
+    if (!Object.hasOwn(agy.stufen, modell)) {
+      throw new AgentFehler(`Unbekanntes Modell "${modell}" für ${agy.name}, erlaubt: ${Object.keys(agy.stufen).join(', ')}.`);
     }
     const aufwand = werte.aufwand ?? 'medium';
-    if (!GEMINI_STUFEN[modell].includes(aufwand)) {
-      throw new AgentFehler(`Aufwand "${aufwand}" gibt es für ${modell} nicht, erlaubt: ${GEMINI_STUFEN[modell].join(', ')}.`);
+    if (!agy.stufen[modell].includes(aufwand)) {
+      throw new AgentFehler(`Aufwand "${aufwand}" gibt es für ${modell} nicht, erlaubt: ${agy.stufen[modell].join(', ')}.`);
     }
     const zeitlimit = Number(werte.zeitlimit ?? '300');
     // Obergrenze: Ab rund 24 Tagen läuft der Zeitgeber von Node über und würde sofort auslösen.
@@ -232,8 +243,8 @@ export async function main(argv, { query, starte, env = process.env, schreib = (
       }
     }
     let ergebnis;
-    if (cfg.anbieter === 'gemini') {
-      ergebnis = await fuehreGeminiAus(cfg, { starte, env, schreib, warne: fehler, jetzt });
+    if (AGY_ANBIETER[cfg.anbieter]) {
+      ergebnis = await fuehreAgyAus(cfg, { starte, env, schreib, warne: fehler, jetzt });
     } else {
       pruefeSchluessel(env);
       if (!query) ({ query } = await import('@anthropic-ai/claude-agent-sdk'));
@@ -249,8 +260,8 @@ export async function main(argv, { query, starte, env = process.env, schreib = (
     fehler(`Fehler: ${e.message}\n`);
     const ziel = cfg?.ergebnisDatei ?? rohWert(argv, 'ergebnis-datei');
     if (ziel && !(e instanceof ErgebnisDateiFehler)) {
-      const anbieter = cfg?.anbieter ?? (rohWert(argv, 'anbieter') === 'gemini' ? 'gemini' : 'claude');
-      const modell = cfg?.aktion !== 'auftrag' ? null : anbieter === 'gemini' ? geminiModellId(cfg.modell, cfg.aufwand) : MODELLE[cfg.modell];
+      const anbieter = cfg?.anbieter ?? (ANBIETER.includes(rohWert(argv, 'anbieter')) ? rohWert(argv, 'anbieter') : 'claude');
+      const modell = cfg?.aktion !== 'auftrag' ? null : AGY_ANBIETER[anbieter] ? agyModellId(cfg) : MODELLE[cfg.modell];
       schreibeErgebnis(path.resolve(cwd, ziel), { anbieter, modell, status: 'fehler', fehlerart: 'eingabe', ergebnis: e.message, dauer_s: 0, verbrauch: { eingabe: 0, ausgabe: 0 }, zeitpunkt: jetzt().toISOString() }, fehler);
     }
     return EXIT.eingabe;

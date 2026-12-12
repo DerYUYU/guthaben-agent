@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { main, parseOptionen } from '../src/cli.js';
-import { VORSATZ, MAX_BEFEHLSZEILE, agyDatei, befehlszeilenLaenge, geminiArgs, geminiUmgebung, starteProzess, topfAnbieter, werteAus } from '../src/gemini.js';
+import { VORSATZ, MAX_BEFEHLSZEILE, agyDatei, befehlszeilenLaenge, agyArgs, agyUmgebung, starteProzess, topfAnbieter, werteAus } from '../src/agy.js';
 import { formatiereKosten, fasseZusammen, fasseAboZusammen } from '../src/kosten.js';
 
 const tmp = () => mkdtempSync(path.join(os.tmpdir(), 'guthaben-agent-test-'));
@@ -165,7 +165,7 @@ test('Optionen Gemini: Standardwerte, gültige und ungültige Kombinationen', ()
   assert.equal(h.aufwand, 'xhigh');
   assert.equal(h.zeitlimit, 60);
   assert.throws(() => parseOptionen([...G, 'x', '--modell', 'carbon', '--aufwand', 'xhigh'], cwd), /Aufwand "xhigh" gibt es für carbon nicht, erlaubt: low, medium, high/);
-  assert.throws(() => parseOptionen([...G, 'x', '--modell', 'sonnet'], cwd), /Unbekanntes Gemini-Modell/);
+  assert.throws(() => parseOptionen([...G, 'x', '--modell', 'sonnet'], cwd), /Unbekanntes Modell "[^"]*" für Gemini, erlaubt: carbon, neon, hydrogen/);
   assert.throws(() => parseOptionen([...G, 'x', '--aufwand', 'max'], cwd), /Aufwand "max"/);
   assert.throws(() => parseOptionen([...G, 'x', '--zeitlimit', '0'], cwd), /--zeitlimit/);
   for (const o of [['--ordner', '.'], ['--budget', '1'], ['--max-runden', '3']]) {
@@ -344,7 +344,7 @@ const lebt = (pid) => {
 };
 
 test('Umgebung für agy: keine Schlüssel, keine Reste fremder Sitzungen, nichts, was Anmeldung oder Abrechnung umstellt', () => {
-  const env = geminiUmgebung({
+  const env = agyUmgebung({
     PATH: 'p',
     USERPROFILE: 'u',
     HTTPS_PROXY: 'http://proxy:8080',
@@ -395,7 +395,7 @@ test('Planungsmodus lässt sich durch keinen Auftrag und keine Option aushebeln'
     assert.equal(aufrufe.length, 0);
   }
   // das Modell kommt nur aus der festen Liste
-  assert.throws(() => parseOptionen([...G, 'x', '--modell', 'neon --mode auto'], tmp()), /Unbekanntes Gemini-Modell/);
+  assert.throws(() => parseOptionen([...G, 'x', '--modell', 'neon --mode auto'], tmp()), /Unbekanntes Modell "[^"]*" für Gemini, erlaubt: carbon, neon, hydrogen/);
 });
 
 test('--stand: auch agy usage läuft in einem frischen, leeren Ordner und mit bereinigter Umgebung', async () => {
@@ -404,7 +404,7 @@ test('--stand: auch agy usage läuft in einem frischen, leeren Ordner und mit be
   assert.equal(r.code, 0);
   const { opts, ordnerDa, ordnerLeer } = aufrufe[0];
   assert.ok(ordnerDa && ordnerLeer && !existsSync(opts.cwd), 'leerer Ordner, danach gelöscht');
-  assert.ok(path.basename(opts.cwd).startsWith('guthaben-agent-gemini-'));
+  assert.ok(path.basename(opts.cwd).startsWith('guthaben-agent-agy-'));
   assert.equal(opts.env.GEMINI_API_KEY, undefined);
   assert.equal(opts.env.PANE_MCP_TOKEN, undefined);
 });
@@ -437,7 +437,7 @@ test('Gemini: zu langer Auftrag ist ein Eingabefehler vor dem Start (Exit 2), an
   const ordner = tmp();
   const { env, daten } = umgebung();
   const { starte, aufrufe } = fakeAgy(ausgabe(antwort()));
-  const frei = MAX_BEFEHLSZEILE - befehlszeilenLaenge(agyDatei(), geminiArgs({ auftrag: 'sag "ja"', modell: 'neon', aufwand: 'medium' }));
+  const frei = MAX_BEFEHLSZEILE - befehlszeilenLaenge(agyDatei(), agyArgs({ auftrag: 'sag "ja"', modell: 'neon', aufwand: 'medium' }));
   const passt = `sag "ja"${'x'.repeat(frei)}`;
   writeFileSync(path.join(ordner, 'passt.txt'), passt);
   const ok = await lauf([...G, '--auftrag-datei', path.join(ordner, 'passt.txt')], { env, starte });
