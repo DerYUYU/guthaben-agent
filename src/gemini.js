@@ -280,9 +280,17 @@ export async function fuehreGeminiAus(
   };
 }
 
+/** Welcher Anbieter aus welchem agy-Topf zahlt (Gruppennamen aus `agy usage --json`, agy 1.5.30). */
+export function topfAnbieter(name = '') {
+  if (/^gemini\b/i.test(name)) return 'gemini';
+  if (/\bclaude\b/i.test(name)) return 'antigravity';
+  return null;
+}
+
 /**
  * Kontingente aus `agy usage --json`. Immer dieselben Felder:
- * { erreichbar, fehler, gruppen: [{ name, toepfe: [{ fenster, frei_prozent, zuruecksetzung }] }] }.
+ * { erreichbar, fehler, gruppen: [{ name, anbieter, toepfe: [{ fenster, frei_prozent, zuruecksetzung }] }] }.
+ * anbieter ist der Wert für --anbieter, der aus diesem Topf zahlt (gemini, antigravity), sonst null.
  * Nicht erreichbar: fehler ist ein Text und gruppen leer. Erreichbar: fehler ist null.
  */
 export async function leseKontingent({ starte = starteProzess, env = process.env, warne = (s) => process.stderr.write(s) } = {}) {
@@ -296,6 +304,7 @@ export async function leseKontingent({ starte = starteProzess, env = process.env
     fehler: null,
     gruppen: gruppen.map((g) => ({
       name: g.name,
+      anbieter: topfAnbieter(g.name),
       toepfe: (g.buckets ?? []).map((b) => ({
         fenster: b.window,
         // gerundet wie in agys eigener Anzeige; null, wenn agy keinen Wert nennt (nicht mit 0 % verwechseln)

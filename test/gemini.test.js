@@ -6,8 +6,8 @@ import { spawn } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { main, parseOptionen } from '../src/cli.js';
-import { VORSATZ, MAX_BEFEHLSZEILE, agyDatei, befehlszeilenLaenge, geminiArgs, geminiUmgebung, starteProzess, werteAus } from '../src/gemini.js';
-import { formatiereKosten, fasseZusammen, fasseGeminiZusammen } from '../src/kosten.js';
+import { VORSATZ, MAX_BEFEHLSZEILE, agyDatei, befehlszeilenLaenge, geminiArgs, geminiUmgebung, starteProzess, topfAnbieter, werteAus } from '../src/gemini.js';
+import { formatiereKosten, fasseZusammen, fasseAboZusammen } from '../src/kosten.js';
 
 const tmp = () => mkdtempSync(path.join(os.tmpdir(), 'guthaben-agent-test-'));
 
@@ -271,7 +271,7 @@ test('Kosten: alte Zeilen ohne anbieter zählen als Claude, Gemini mit Läufen u
   assert.equal(s.heute, 0.75);
   assert.equal(s.anzahlHeute, 2);
   assert.equal(s.anzahl, 2);
-  const g = fasseGeminiZusammen(laeufe, jetzt);
+  const g = fasseAboZusammen(laeufe, jetzt);
   assert.deepEqual(g, { heute: { laeufe: 1, tokens: 1040 }, monat: { laeufe: 2, tokens: 1150 }, gesamt: { laeufe: 2, tokens: 1150 } });
   const text = formatiereKosten(laeufe, jetzt);
   assert.match(text, /Claude \(API-Guthaben\):\nHeute: +0\.7500 \$ \(2 Läufe\)/);
@@ -290,14 +290,17 @@ test('--stand: Gemini-Kontingente aus agy usage und Claude-Kosten, als Text und 
   const r = await lauf(['--stand'], { env, starte });
   assert.equal(r.code, 0);
   assert.deepEqual(aufrufe[0].args, ['usage', '--json']);
-  assert.match(r.aus, /Gemini Models: Woche 99 % frei \(voll ab .+\), 5 Std\. 98 % frei \(voll ab .+\)/);
-  assert.match(r.aus, /Claude and GPT models: Woche 100 % frei\n/);
+  assert.match(r.aus, /^Antigravity \(agy, Abo-Kontingent\):\n/);
+  assert.match(r.aus, /Gemini Models \(--anbieter gemini\): Woche 99 % frei \(voll ab .+\), 5 Std\. 98 % frei \(voll ab .+\)/);
+  assert.match(r.aus, /Claude and GPT models \(--anbieter antigravity\): Woche 100 % frei\n/);
   assert.match(r.aus, /Heute: +0\.5000 \$ \(1 Läufe\)/);
   const j = await lauf(['--stand', '--json'], { env, starte });
   const stand = JSON.parse(j.aus);
   assert.equal(stand.gemini.erreichbar, true);
+  assert.deepEqual(stand.gemini.gruppen[1], { name: 'Claude and GPT models', anbieter: 'antigravity', toepfe: [{ fenster: 'weekly', frei_prozent: 100, zuruecksetzung: null }] });
   assert.deepEqual(stand.gemini.gruppen[0], {
     name: 'Gemini Models',
+    anbieter: 'gemini',
     toepfe: [
       { fenster: 'weekly', frei_prozent: 99, zuruecksetzung: '2026-12-19T14:18:46Z' },
       { fenster: '5h', frei_prozent: 98, zuruecksetzung: '2026-12-12T19:18:46Z' },
@@ -603,9 +606,9 @@ test('--stand --json: immer dieselben Felder, unbekannte Kontingente sind null s
   assert.deepEqual(Object.keys(j), ['zeitpunkt', 'gemini', 'claude']);
   assert.deepEqual(Object.keys(j.gemini), ['erreichbar', 'fehler', 'gruppen']);
   assert.equal(j.gemini.fehler, null);
-  assert.deepEqual(j.gemini.gruppen[1], { name: 'Claude and GPT models', toepfe: [{ fenster: 'weekly', frei_prozent: null, zuruecksetzung: null }] });
+  assert.deepEqual(j.gemini.gruppen[1], { name: 'Claude and GPT models', anbieter: 'antigravity', toepfe: [{ fenster: 'weekly', frei_prozent: null, zuruecksetzung: null }] });
   assert.deepEqual(j.claude, { heute_usd: 0.3, laeufe_heute: 2, monat_usd: 0.3, laeufe_monat: 2 });
-  assert.match((await lauf(['--stand'], { env, starte })).aus, /Claude and GPT models: Woche Stand unbekannt\n/);
+  assert.match((await lauf(['--stand'], { env, starte })).aus, /Claude and GPT models \(--anbieter antigravity\): Woche Stand unbekannt\n/);
 
   const fehlt = Object.assign(new Error('spawn agy.exe ENOENT'), { code: 'ENOENT' });
   const r = await lauf(['--stand', '--json'], { env, starte: fakeAgy({ code: null, stdout: '', stderr: '', zeit: false, fehler: fehlt }).starte });
@@ -623,4 +626,32 @@ test('Gemini: Fehlereinordnung liest Meldungen, nicht Token-Zahlen, und JSON tro
   assert.equal(werteAus({ code: 3, stdout: '', stderr: 'AGY_ERROR: {"status":"RESOURCE_EXHAUSTED","code":429}', zeit: false }, 10).fehlerart, 'kontingent');
   const mitHinweis = { code: 0, stdout: `Hinweis: neue Version\n${JSON.stringify(antwort(), null, 2)}\n`, stderr: '', zeit: false };
   assert.equal(werteAus(mitHinweis, 10).status, 'ok');
+});
+
+test('Kosten: Claude über Antigravity steht getrennt, ohne Dollar und ohne Einfluss auf die Claude-Kosten', () => {
+  const jetzt = new Date(2026, 11, 12, 12, 0);
+  const laeufe = [
+    { zeit: new Date(2026, 11, 12, 9).toISOString(), anbieter: 'claude', kosten_usd: 0.5, tokens: { eingabe: 1, ausgabe: 2, cache_lesen: 3, cache_schreiben: 4 }, ergebnis: 'ok', modell: 'claude-sonnet-5-5', auftrag: 'api' },
+    { zeit: new Date(2026, 11, 12, 10).toISOString(), anbieter: 'gemini', kosten_usd: 0, tokens: { eingabe: 100, ausgabe: 10, cache_lesen: 50 }, ergebnis: 'ok', modell: 'gemini-4-neon-medium', auftrag: 'g' },
+    { zeit: new Date(2026, 11, 12, 11).toISOString(), anbieter: 'antigravity', kosten_usd: 0, tokens: { eingabe: 2000, ausgabe: 80, denken: 50, cache_lesen: 1500 }, ergebnis: 'ok', modell: 'claude-sonnet-5-5-low', auftrag: 'ag1' },
+    { zeit: new Date(2026, 10, 30, 11).toISOString(), anbieter: 'antigravity', kosten_usd: 0, tokens: { eingabe: 300, ausgabe: 20 }, ergebnis: 'leer', modell: 'claude-opus-5-5-high', auftrag: 'ag2' },
+  ];
+  const s = fasseZusammen(laeufe, jetzt);
+  assert.equal(s.anzahl, 1, 'nur der API-Lauf zählt als Claude-Kosten');
+  assert.equal(s.gesamt, 0.5);
+  assert.deepEqual(fasseAboZusammen(laeufe, jetzt, 'antigravity'), { heute: { laeufe: 1, tokens: 2080 }, monat: { laeufe: 1, tokens: 2080 }, gesamt: { laeufe: 2, tokens: 2400 } });
+  assert.deepEqual(fasseAboZusammen(laeufe, jetzt, 'gemini').gesamt, { laeufe: 1, tokens: 110 });
+  const text = formatiereKosten(laeufe, jetzt);
+  assert.match(text, /Gemini \(Abo-Kontingent\):\nHeute: +1 Läufe, 110 Tok\./);
+  assert.match(text, /Claude über Antigravity \(Abo-Kontingent\):\nHeute: +1 Läufe, 2080 Tok\.\nDiesen Monat: 1 Läufe, 2080 Tok\.\nGesamt: +2 Läufe, 2400 Tok\./);
+  assert.match(text, /Abo +2080 Tok\. +ok +claude-sonnet-5-5-low +ag1/);
+  assert.match(text, /0\.5000 \$ +10 Tok\. +ok +claude-sonnet-5-5 +api/);
+  assert.doesNotMatch(formatiereKosten(laeufe.slice(0, 2), jetzt), /Antigravity/);
+});
+
+test('--stand: Töpfe sind ihrem Anbieter zugeordnet, unbekannte Gruppen ohne Anbieter', () => {
+  assert.equal(topfAnbieter('Gemini Models'), 'gemini');
+  assert.equal(topfAnbieter('Claude and GPT models'), 'antigravity');
+  assert.equal(topfAnbieter('Image Models'), null);
+  assert.equal(topfAnbieter(undefined), null);
 });

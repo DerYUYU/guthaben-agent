@@ -1,4 +1,5 @@
 // Kostenübersicht aus laeufe.jsonl. Zeilen ohne Feld `anbieter` stammen aus der Zeit vor Gemini und zählen als claude.
+// gemini und antigravity laufen beide über agy und zahlen aus dem Abo-Kontingent, nicht in Dollar.
 import { existsSync, readFileSync } from 'node:fs';
 
 export function leseLaeufe(datei) {
@@ -20,12 +21,15 @@ export const anbieterVon = (lauf) => lauf.anbieter ?? 'claude';
 const tag = (d) => `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
 const monat = (d) => `${d.getFullYear()}-${d.getMonth() + 1}`;
 const dollar = (x) => `${x.toFixed(4)} $`;
-// Claude zählt Cache getrennt von der Eingabe; bei Gemini stecken Cache in der Eingabe und Denken in der Ausgabe.
+// Claude über die API zählt Cache getrennt von der Eingabe; bei agy stecken Cache in der Eingabe und Denken in der Ausgabe.
 const tokenSumme = (l) => {
   const t = l.tokens ?? {};
   const basis = (t.eingabe ?? 0) + (t.ausgabe ?? 0);
-  return anbieterVon(l) === 'gemini' ? basis : basis + (t.cache_lesen ?? 0) + (t.cache_schreiben ?? 0);
+  return anbieterVon(l) === 'claude' ? basis + (t.cache_lesen ?? 0) + (t.cache_schreiben ?? 0) : basis;
 };
+
+/** Anbieter über agy mit ihrer Überschrift in `--kosten`. */
+export const ABO_ANBIETER = { gemini: 'Gemini (Abo-Kontingent)', antigravity: 'Claude über Antigravity (Abo-Kontingent)' };
 
 /** Claude-Kosten in Dollar (nur Läufe mit anbieter claude oder ohne Feld). */
 export function fasseZusammen(laeufe, jetzt = new Date()) {
@@ -48,11 +52,11 @@ export function fasseZusammen(laeufe, jetzt = new Date()) {
   return s;
 }
 
-/** Gemini-Läufe und Tokens (Abo-Kontingent, keine Dollar). */
-export function fasseGeminiZusammen(laeufe, jetzt = new Date()) {
+/** Läufe und Tokens eines Anbieters über agy (Abo-Kontingent, keine Dollar). */
+export function fasseAboZusammen(laeufe, jetzt = new Date(), anbieter = 'gemini') {
   const s = { heute: { laeufe: 0, tokens: 0 }, monat: { laeufe: 0, tokens: 0 }, gesamt: { laeufe: 0, tokens: 0 } };
   for (const l of laeufe) {
-    if (anbieterVon(l) !== 'gemini') continue;
+    if (anbieterVon(l) !== anbieter) continue;
     const d = new Date(l.zeit);
     const t = tokenSumme(l);
     const zaehle = (x) => {
@@ -71,17 +75,18 @@ export function fasseGeminiZusammen(laeufe, jetzt = new Date()) {
 export function formatiereKosten(laeufe, jetzt = new Date(), letzte = 20) {
   if (laeufe.length === 0) return 'Noch keine Läufe protokolliert.\n';
   const s = fasseZusammen(laeufe, jetzt);
-  const g = fasseGeminiZusammen(laeufe, jetzt);
   const zeilen = [
     'Claude (API-Guthaben):',
     `Heute:        ${dollar(s.heute)} (${s.anzahlHeute} Läufe)`,
     `Diesen Monat: ${dollar(s.monat)} (${s.anzahlMonat} Läufe)`,
     `Gesamt:       ${dollar(s.gesamt)} (${s.anzahl} Läufe)`,
   ];
-  if (g.gesamt.laeufe > 0) {
+  for (const [anbieter, titel] of Object.entries(ABO_ANBIETER)) {
+    const g = fasseAboZusammen(laeufe, jetzt, anbieter);
+    if (g.gesamt.laeufe === 0) continue;
     zeilen.push(
       '',
-      'Gemini (Abo-Kontingent):',
+      `${titel}:`,
       `Heute:        ${g.heute.laeufe} Läufe, ${g.heute.tokens} Tok.`,
       `Diesen Monat: ${g.monat.laeufe} Läufe, ${g.monat.tokens} Tok.`,
       `Gesamt:       ${g.gesamt.laeufe} Läufe, ${g.gesamt.tokens} Tok.`,
@@ -100,7 +105,7 @@ const FENSTER = { weekly: 'Woche', '5h': '5 Std.' };
 
 /** Textfassung von `agent --stand`. */
 export function formatiereStand(stand) {
-  const zeilen = ['Gemini (agy, Abo-Kontingent):'];
+  const zeilen = ['Antigravity (agy, Abo-Kontingent):'];
   if (!stand.gemini.erreichbar) {
     zeilen.push(`  agy nicht erreichbar: ${stand.gemini.fehler}`);
   } else {
@@ -109,7 +114,8 @@ export function formatiereStand(stand) {
         const bis = t.zuruecksetzung ? ` (voll ab ${new Date(t.zuruecksetzung).toLocaleString('de-DE')})` : '';
         return `${FENSTER[t.fenster] ?? t.fenster} ${t.frei_prozent === null ? 'Stand unbekannt' : `${t.frei_prozent} % frei`}${bis}`;
       });
-      zeilen.push(`  ${g.name}: ${toepfe.join(', ')}`);
+      const fuer = g.anbieter ? ` (--anbieter ${g.anbieter})` : '';
+      zeilen.push(`  ${g.name}${fuer}: ${toepfe.join(', ')}`);
     }
   }
   const c = stand.claude;
