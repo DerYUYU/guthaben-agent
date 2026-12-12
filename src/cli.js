@@ -188,7 +188,7 @@ export async function main(argv, { query, starte, env = process.env, schreib = (
       return 0;
     }
     if (cfg.aktion === 'stand') {
-      const kontingent = await leseKontingent({ starte, env });
+      const kontingent = await leseKontingent({ starte, env, warne: fehler });
       const s = fasseZusammen(leseLaeufe(path.join(datenOrdner(env), 'laeufe.jsonl')), jetzt());
       const stand = {
         zeitpunkt: jetzt().toISOString(),

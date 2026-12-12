@@ -72,9 +72,19 @@ export function pruefeAuftragsLaenge(cfg, plattform = process.platform) {
   }
 }
 
-/** Umgebung für agy: ohne Anthropic-Schlüssel und ohne Reste einer Claude-Code-Sitzung. */
+const FREMD = /^(ANTHROPIC_|CLAUDE|PANE_|AGY_|ANTIGRAVITY_|GEMINI_|GOOGLE_)/i;
+const GEHEIM = /TOKEN|SECRET|PASSWOR[DT]|PASSWD|CREDENTIAL|APIKEY|(^|_)KEY(_|$)/i;
+
+/**
+ * Umgebung für agy. Heraus fliegt, was agy nicht braucht und was schaden kann:
+ * - ANTHROPIC_..., CLAUDE... und PANE_...: Schlüssel und Reste der aufrufenden Sitzung.
+ * - AGY_..., ANTIGRAVITY_..., GEMINI_... und GOOGLE_...: Sie stellen Anmeldung und Abrechnung um
+ *   (mit GEMINI_API_KEY oder AGY_ADC_AUTH rechnet agy über Schlüssel oder Cloud-Projekt ab statt über das Abo)
+ *   oder hängen agy an eine laufende Antigravity-Sitzung. Nur AGY_CA_CERT bleibt (Zertifikat hinter Firmen-Proxy).
+ * - Alles, dessen Name nach einem Geheimnis aussieht (Token, Secret, Passwort, Key, Credential).
+ */
 export function geminiUmgebung(env) {
-  return Object.fromEntries(Object.entries(env).filter(([n]) => !/^(ANTHROPIC_|CLAUDE_CODE_|CLAUDECODE$|CLAUDE_CONFIG_DIR$)/i.test(n)));
+  return Object.fromEntries(Object.entries(env).filter(([n]) => /^AGY_CA_CERT$/i.test(n) || !(FREMD.test(n) || GEHEIM.test(n))));
 }
 
 /** Beendet einen Prozess samt Unterprozessen. */
@@ -186,6 +196,11 @@ export function werteAus(p, zeitlimitS) {
     return { status: 'fehler', fehlerart: 'anbieter', text: `agy ließ sich nicht starten: ${grund}` };
   }
   const antwort = leseJson(p.stdout);
+  // agy warnt so, wenn es den verlangten Modus nicht anwendet. Dann zählt die Antwort nicht.
+  const modusWarnung = /^warning:.*--mode\b.*$/im.exec(p.stderr)?.[0];
+  if (modusWarnung) {
+    return { status: 'fehler', fehlerart: 'anbieter', text: `agy hat den Planungsmodus nicht angewendet, die Antwort wird verworfen. Meldung: ${kuerze(modusWarnung, 300)}`, antwort };
+  }
   // Stichworte nur in Meldungen suchen, nicht in den Token-Zahlen (dort kann zufällig 429 stehen)
   const { usage, conversation_id, ...meldung } = antwort ?? {};
   const art = () => (KONTINGENT.test(`${antwort ? JSON.stringify(meldung) : p.stdout} ${p.stderr}`) ? 'kontingent' : 'anbieter');
@@ -266,8 +281,8 @@ export async function fuehreGeminiAus(
 }
 
 /** Kontingente aus `agy usage --json`: { erreichbar, gruppen: [{ name, toepfe: [{ fenster, frei_prozent, zuruecksetzung }] }] }. */
-export async function leseKontingent({ starte = starteProzess, env = process.env } = {}) {
-  const p = await starte(agyDatei(), ['usage', '--json'], { cwd: os.tmpdir(), env: geminiUmgebung(env), zeitlimitS: 30 });
+export async function leseKontingent({ starte = starteProzess, env = process.env, warne = (s) => process.stderr.write(s) } = {}) {
+  const p = await imLeerenOrdner(warne, (ordner) => starte(agyDatei(), ['usage', '--json'], { cwd: ordner, env: geminiUmgebung(env), zeitlimitS: 30 }));
   const a = werteAus(p, 30);
   const gruppen = a.antwort?.command?.data?.groups;
   if (a.fehlerart && a.fehlerart !== 'leer') return { erreichbar: false, fehler: a.text };
