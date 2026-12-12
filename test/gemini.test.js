@@ -326,6 +326,8 @@ test('Hilfe nennt beide Anbieter und die Exit-Codes', async () => {
   assert.equal(r.code, 0);
   assert.match(r.aus, /--anbieter <name> +claude \| gemini/);
   assert.match(r.aus, /Exit-Codes: 0 ok, 2 Eingabefehler, 3 Anbieter- oder Kontingentfehler, 4 leer oder verweigert, 5 Zeit/);
+  assert.match(r.aus, /Exit 1 ist ein unerwarteter Fehler/);
+  assert.equal((await lauf(['--help'], { env: umgebung().env })).aus, r.aus);
 });
 
 const WINDOWS = process.platform === 'win32';
@@ -539,11 +541,79 @@ test('Gemini: ist die Kostenliste nicht schreibbar, bleibt das Ergebnis und es g
   assert.match(r.err, /Warnung: Kostenliste nicht schreibbar/);
 });
 
+test('Ergebnisdatei: alte Datei ist vor dem Lauf weg, nicht schreibbare Ziele sind Eingabefehler (Exit 2)', async () => {
+  const ordner = tmp();
+  const datei = path.join(ordner, 'e.json');
+  writeFileSync(datei, '{"status":"ok","ergebnis":"von gestern"}');
+  // stürzt das Werkzeug ab, liegt keine Datei aus einem früheren Lauf mehr da
+  let daWaehrendLauf;
+  const absturz = async () => {
+    daWaehrendLauf = existsSync(datei);
+    throw new Error('Absturz');
+  };
+  await assert.rejects(lauf([...G, 'x', '--ergebnis-datei', datei], { env: umgebung().env, starte: absturz }), /Absturz/);
+  assert.equal(daWaehrendLauf, false);
+  assert.equal(existsSync(datei), false);
+
+  // Ziel ist ein Ordner oder liegt in einem fehlenden Ordner: eine klare Zeile, agy startet nicht
+  for (const [ziel, meldung] of [[ordner, /zeigt auf einen Ordner/], [path.join(ordner, 'fehlt', 'e.json'), /Ordner für --ergebnis-datei nicht gefunden/]]) {
+    const { starte, aufrufe } = fakeAgy(ausgabe(antwort()));
+    const r = await lauf([...G, 'x', '--ergebnis-datei', ziel], { env: umgebung().env, starte });
+    assert.equal(r.code, 2);
+    assert.equal(aufrufe.length, 0);
+    assert.match(r.err, meldung);
+    assert.equal(r.err.trim().split('\n').length, 1);
+  }
+
+  // Ordner verschwindet während des Laufs: Ergebnis steht in der Ausgabe, Exit 2 statt Absturz
+  const weg = tmp();
+  const loescht = async () => {
+    rmSync(weg, { recursive: true });
+    return ausgabe(antwort());
+  };
+  const s = await lauf([...G, 'x', '--ergebnis-datei', path.join(weg, 'e.json')], { env: umgebung().env, starte: loescht });
+  assert.equal(s.code, 2);
+  assert.match(s.aus, /\nFertig\.\n/);
+  assert.match(s.err, /Fehler: Ergebnisdatei nicht schreibbar/);
+});
+
 test('Optionen: Zeitlimit hat eine Obergrenze', () => {
   const cwd = tmp();
   assert.equal(parseOptionen([...G, 'x', '--zeitlimit', '86400'], cwd).zeitlimit, 86400);
   assert.throws(() => parseOptionen([...G, 'x', '--zeitlimit', '86401'], cwd), /--zeitlimit muss eine Zahl > 0 und höchstens 86400/);
   assert.throws(() => parseOptionen([...G, 'x', '--zeitlimit', 'viel'], cwd), /--zeitlimit/);
+});
+
+test('Optionen: --json nur mit --stand, --help wie --hilfe, Hinweis auf die Hilfe bei unbekannter Option', () => {
+  const cwd = tmp();
+  assert.throws(() => parseOptionen(['--kosten', '--json'], cwd), /--json gibt es nur zusammen mit --stand/);
+  assert.deepEqual(parseOptionen(['--help'], cwd), { aktion: 'hilfe' });
+  assert.deepEqual(parseOptionen(['--stand', '--json'], cwd), { aktion: 'stand', json: true });
+  assert.throws(() => parseOptionen(['x', '--gibtsnicht'], cwd), /--gibtsnicht.*agent --hilfe zeigt alle Optionen/);
+});
+
+test('--stand --json: immer dieselben Felder, unbekannte Kontingente sind null statt 0', async () => {
+  const { env, daten } = umgebung();
+  const heute = new Date().toISOString();
+  writeFileSync(path.join(daten, 'laeufe.jsonl'), [0.1, 0.2].map((k) => JSON.stringify({ zeit: heute, kosten_usd: k, tokens: {}, ergebnis: 'ok', modell: 'm', auftrag: 'a' })).join('\n'));
+  const ohneWert = structuredClone(USAGE);
+  delete ohneWert.command.data.groups[1].buckets[0].remaining_fraction;
+  const starte = fakeAgy(ausgabe(ohneWert)).starte;
+  const j = JSON.parse((await lauf(['--stand', '--json'], { env, starte })).aus);
+  assert.deepEqual(Object.keys(j), ['zeitpunkt', 'gemini', 'claude']);
+  assert.deepEqual(Object.keys(j.gemini), ['erreichbar', 'fehler', 'gruppen']);
+  assert.equal(j.gemini.fehler, null);
+  assert.deepEqual(j.gemini.gruppen[1], { name: 'Claude and GPT models', toepfe: [{ fenster: 'weekly', frei_prozent: null, zuruecksetzung: null }] });
+  assert.deepEqual(j.claude, { heute_usd: 0.3, laeufe_heute: 2, monat_usd: 0.3, laeufe_monat: 2 });
+  assert.match((await lauf(['--stand'], { env, starte })).aus, /Claude and GPT models: Woche Stand unbekannt\n/);
+
+  const fehlt = Object.assign(new Error('spawn agy.exe ENOENT'), { code: 'ENOENT' });
+  const r = await lauf(['--stand', '--json'], { env, starte: fakeAgy({ code: null, stdout: '', stderr: '', zeit: false, fehler: fehlt }).starte });
+  assert.equal(r.code, 0);
+  const n = JSON.parse(r.aus);
+  assert.deepEqual(Object.keys(n.gemini), ['erreichbar', 'fehler', 'gruppen']);
+  assert.equal(n.gemini.erreichbar, false);
+  assert.deepEqual(n.gemini.gruppen, []);
 });
 
 test('Gemini: Fehlereinordnung liest Meldungen, nicht Token-Zahlen, und JSON trotz Hinweiszeilen', () => {

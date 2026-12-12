@@ -107,7 +107,7 @@ export function formatiereStand(stand) {
     for (const g of stand.gemini.gruppen) {
       const toepfe = g.toepfe.map((t) => {
         const bis = t.zuruecksetzung ? ` (voll ab ${new Date(t.zuruecksetzung).toLocaleString('de-DE')})` : '';
-        return `${FENSTER[t.fenster] ?? t.fenster} ${t.frei_prozent} % frei${bis}`;
+        return `${FENSTER[t.fenster] ?? t.fenster} ${t.frei_prozent === null ? 'Stand unbekannt' : `${t.frei_prozent} % frei`}${bis}`;
       });
       zeilen.push(`  ${g.name}: ${toepfe.join(', ')}`);
     }

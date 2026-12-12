@@ -280,20 +280,26 @@ export async function fuehreGeminiAus(
   };
 }
 
-/** Kontingente aus `agy usage --json`: { erreichbar, gruppen: [{ name, toepfe: [{ fenster, frei_prozent, zuruecksetzung }] }] }. */
+/**
+ * Kontingente aus `agy usage --json`. Immer dieselben Felder:
+ * { erreichbar, fehler, gruppen: [{ name, toepfe: [{ fenster, frei_prozent, zuruecksetzung }] }] }.
+ * Nicht erreichbar: fehler ist ein Text und gruppen leer. Erreichbar: fehler ist null.
+ */
 export async function leseKontingent({ starte = starteProzess, env = process.env, warne = (s) => process.stderr.write(s) } = {}) {
   const p = await imLeerenOrdner(warne, (ordner) => starte(agyDatei(), ['usage', '--json'], { cwd: ordner, env: geminiUmgebung(env), zeitlimitS: 30 }));
   const a = werteAus(p, 30);
   const gruppen = a.antwort?.command?.data?.groups;
-  if (a.fehlerart && a.fehlerart !== 'leer') return { erreichbar: false, fehler: a.text };
-  if (!Array.isArray(gruppen)) return { erreichbar: false, fehler: `Antwort von agy usage ohne Kontingente. Rohtext: ${roh(p)}` };
+  if (a.fehlerart && a.fehlerart !== 'leer') return { erreichbar: false, fehler: a.text, gruppen: [] };
+  if (!Array.isArray(gruppen)) return { erreichbar: false, fehler: `Antwort von agy usage ohne Kontingente. Rohtext: ${roh(p)}`, gruppen: [] };
   return {
     erreichbar: true,
+    fehler: null,
     gruppen: gruppen.map((g) => ({
       name: g.name,
       toepfe: (g.buckets ?? []).map((b) => ({
         fenster: b.window,
-        frei_prozent: Math.round((Number(b.remaining_fraction) || 0) * 100), // gerundet wie in agys eigener Anzeige
+        // gerundet wie in agys eigener Anzeige; null, wenn agy keinen Wert nennt (nicht mit 0 % verwechseln)
+        frei_prozent: typeof b.remaining_fraction === 'number' ? Math.round(b.remaining_fraction * 100) : null,
         zuruecksetzung: b.reset_time ?? null,
       })),
     })),

@@ -2,7 +2,7 @@
 // agent "<auftrag>" [--anbieter claude|gemini] [Optionen]
 // agent --kosten | agent --stand [--json]
 import { parseArgs } from 'node:util';
-import { statSync, readFileSync, writeFileSync } from 'node:fs';
+import { statSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { MODELLE, AgentFehler, datenOrdner, fuehreAus, pruefeSchluessel } from './agent.js';
@@ -19,7 +19,9 @@ Optionen für beide Anbieter:
   --anbieter <name>     claude | gemini (Standard: claude)
   --auftrag-datei <pfad> Auftrag aus einer UTF-8-Datei (für mehrzeilige Aufträge;
                         über agent.cmd geht bei Text alles nach dem ersten Zeilenumbruch verloren)
-  --ergebnis-datei <pfad> Ergebnis zusätzlich als JSON in diese Datei (gleiches Format für beide)
+  --ergebnis-datei <pfad> Ergebnis zusätzlich als JSON in diese Datei (gleiches Format für beide):
+                        {anbieter, modell, status: ok|fehler, fehlerart?, ergebnis, dauer_s, verbrauch, zeitpunkt}.
+                        Eine alte Datei wird zu Beginn gelöscht; der Ordner muss schon da sein.
 
 Nur --anbieter claude (Agent SDK, API-Guthaben):
   --ordner <pfad>       Arbeitsordner des Agenten (Standard: aktueller Ordner)
@@ -27,18 +29,22 @@ Nur --anbieter claude (Agent SDK, API-Guthaben):
   --budget <dollar>     harte Kostengrenze je Auftrag (Standard: 2)
   --max-runden <n>      höchstens so viele Runden (Standard: 30)
 
-Nur --anbieter gemini (agy, Abo-Kontingent, ohne Dateizugriff):
+Nur --anbieter gemini (agy, Abo-Kontingent, ohne Dateizugriff; der ganze Inhalt gehört in den
+Auftrag, unter Windows höchstens rund 32.600 Zeichen):
   --modell <name>       carbon | neon | hydrogen (Standard: neon)
   --aufwand <stufe>     low | medium | high | xhigh (Standard: medium; carbon ohne xhigh)
-  --zeitlimit <s>       Sekunden bis zum Abbruch (Standard: 300)
+  --zeitlimit <s>       Sekunden, dann wird agy samt Unterprozessen beendet (Standard: 300)
 
 Übersichten:
   --kosten              Übersicht der bisherigen Läufe beider Anbieter
-  --stand               Gemini-Kontingente und Claude-Kosten heute und im Monat
-  --json                mit --stand: maschinenlesbar
-  --hilfe               diese Hilfe
+  --stand               Gemini-Kontingente und Claude-Kosten heute und im Monat (Exit 0 auch ohne agy)
+  --json                mit --stand: maschinenlesbar, {zeitpunkt, gemini: {erreichbar, fehler, gruppen},
+                        claude: {heute_usd, laeufe_heute, monat_usd, laeufe_monat}}
+  --hilfe, -h, --help   diese Hilfe
 
 Exit-Codes: 0 ok, 2 Eingabefehler, 3 Anbieter- oder Kontingentfehler, 4 leer oder verweigert, 5 Zeit.
+Die Ergebnisdatei nennt dazu die fehlerart: eingabe (2), anbieter oder kontingent (3), leer oder
+verweigert (4), zeit (5). Exit 1 ist ein unerwarteter Fehler im Werkzeug selbst, dann ohne Ergebnisdatei.
 `;
 
 export const EXIT = { ok: 0, eingabe: 2, anbieter: 3, kontingent: 3, leer: 4, verweigert: 4, zeit: 5 };
@@ -47,13 +53,21 @@ const MAX_ZEITLIMIT_S = 86400;
 const NUR_CLAUDE = ['ordner', 'budget', 'max-runden'];
 const NUR_GEMINI = ['aufwand', 'zeitlimit'];
 
+/** Fehler an der Ergebnisdatei selbst: Dann wird nicht noch einmal versucht, in sie zu schreiben. */
+class ErgebnisDateiFehler extends AgentFehler {}
+
+const istOrdner = (pfad) => {
+  try {
+    return statSync(pfad).isDirectory();
+  } catch {
+    return false;
+  }
+};
+
 function pruefeErgebnisDatei(datei, cwd) {
   const pfad = path.resolve(cwd, datei);
-  let ok = false;
-  try {
-    ok = statSync(path.dirname(pfad)).isDirectory();
-  } catch {}
-  if (!ok) throw new AgentFehler(`Ordner für --ergebnis-datei nicht gefunden: ${path.dirname(pfad)}`);
+  if (!istOrdner(path.dirname(pfad))) throw new ErgebnisDateiFehler(`Ordner für --ergebnis-datei nicht gefunden: ${path.dirname(pfad)}`);
+  if (istOrdner(pfad)) throw new ErgebnisDateiFehler(`--ergebnis-datei zeigt auf einen Ordner, nicht auf eine Datei: ${pfad}`);
   return pfad;
 }
 
@@ -77,15 +91,16 @@ export function parseOptionen(argv, cwd = process.cwd()) {
         stand: { type: 'boolean', default: false },
         json: { type: 'boolean', default: false },
         hilfe: { type: 'boolean', short: 'h', default: false },
+        help: { type: 'boolean', default: false },
       },
     }));
   } catch (e) {
-    throw new AgentFehler(e.message);
+    throw new AgentFehler(`${e.message} (agent --hilfe zeigt alle Optionen)`);
   }
-  if (werte.hilfe) return { aktion: 'hilfe' };
+  if (werte.hilfe || werte.help) return { aktion: 'hilfe' };
+  if (werte.json && !werte.stand) throw new AgentFehler('--json gibt es nur zusammen mit --stand.');
   if (werte.kosten) return { aktion: 'kosten' };
   if (werte.stand) return { aktion: 'stand', json: werte.json };
-  if (werte.json) throw new AgentFehler('--json gibt es nur zusammen mit --stand.');
 
   const anbieter = werte.anbieter ?? 'claude';
   if (anbieter !== 'claude' && anbieter !== 'gemini') throw new AgentFehler(`Unbekannter Anbieter "${anbieter}", erlaubt: claude, gemini.`);
@@ -139,11 +154,7 @@ export function parseOptionen(argv, cwd = process.cwd()) {
     throw new AgentFehler(`--max-runden muss eine ganze Zahl >= 1 sein, nicht "${werte['max-runden']}".`);
   }
   const ordner = path.resolve(cwd, werte.ordner ?? '.');
-  let istOrdner = false;
-  try {
-    istOrdner = statSync(ordner).isDirectory();
-  } catch {}
-  if (!istOrdner) throw new AgentFehler(`Ordner nicht gefunden: ${ordner}`);
+  if (!istOrdner(ordner)) throw new AgentFehler(`Ordner nicht gefunden: ${ordner}`);
 
   return { aktion: 'auftrag', anbieter, auftrag, quelle, ordner, modell, budget, maxRunden, ...ergebnis };
 }
@@ -172,7 +183,18 @@ function claudeErgebnis(cfg, r, dauerS, zeitpunkt) {
   };
 }
 
-const schreibeJson = (datei, obj) => writeFileSync(datei, `${JSON.stringify(obj, null, 2)}\n`, 'utf8');
+/** Schreibt die Ergebnisdatei. Geht das nicht, steht der Grund auf stderr und die Funktion gibt false zurück. */
+function schreibeErgebnis(datei, obj, fehler) {
+  try {
+    writeFileSync(datei, `${JSON.stringify(obj, null, 2)}\n`, 'utf8');
+    return true;
+  } catch (e) {
+    fehler(`Fehler: Ergebnisdatei nicht schreibbar: ${datei} (${e.code ?? e.message})\n`);
+    return false;
+  }
+}
+
+const usd = (x) => Math.round(x * 1e6) / 1e6;
 
 /** Gibt den Exit-Code zurück. */
 export async function main(argv, { query, starte, env = process.env, schreib = (s) => process.stdout.write(s), fehler = (s) => process.stderr.write(s), cwd = process.cwd(), jetzt = () => new Date() } = {}) {
@@ -193,13 +215,21 @@ export async function main(argv, { query, starte, env = process.env, schreib = (
       const stand = {
         zeitpunkt: jetzt().toISOString(),
         gemini: kontingent,
-        claude: { heute_usd: s.heute, laeufe_heute: s.anzahlHeute, monat_usd: s.monat, laeufe_monat: s.anzahlMonat },
+        claude: { heute_usd: usd(s.heute), laeufe_heute: s.anzahlHeute, monat_usd: usd(s.monat), laeufe_monat: s.anzahlMonat },
       };
       schreib(cfg.json ? `${JSON.stringify(stand, null, 2)}\n` : formatiereStand(stand));
       return 0;
     }
     if (cfg.quelle === 'text' && /[\r\n]/.test(cfg.auftrag)) {
       fehler('Warnung: Der Auftrag enthält Zeilenumbrüche. Über agent.cmd geht alles nach dem ersten Umbruch verloren, auch Optionen dahinter. Besser --auftrag-datei <pfad>.\n');
+    }
+    if (cfg.ergebnisDatei) {
+      // Eine Datei aus einem früheren Lauf darf nie als Ergebnis dieses Laufs gelesen werden.
+      try {
+        rmSync(cfg.ergebnisDatei, { force: true });
+      } catch (e) {
+        throw new ErgebnisDateiFehler(`Ergebnisdatei nicht schreibbar: ${cfg.ergebnisDatei} (${e.code ?? e.message})`);
+      }
     }
     let ergebnis;
     if (cfg.anbieter === 'gemini') {
@@ -211,29 +241,17 @@ export async function main(argv, { query, starte, env = process.env, schreib = (
       const r = await fuehreAus(cfg, { query, env, schreib, jetzt });
       ergebnis = claudeErgebnis(cfg, r, (Date.now() - start) / 1000, jetzt().toISOString());
     }
-    if (cfg.ergebnisDatei) schreibeJson(cfg.ergebnisDatei, ergebnis);
-    return EXIT[ergebnis.fehlerart ?? 'ok'];
+    // Ohne Ergebnisdatei kann der Aufrufer das Ergebnis nicht lesen: Dann zählt der Lauf als Eingabefehler.
+    if (cfg.ergebnisDatei && !schreibeErgebnis(cfg.ergebnisDatei, ergebnis, fehler)) return EXIT.eingabe;
+    return EXIT[ergebnis.fehlerart ?? 'ok'] ?? EXIT.anbieter;
   } catch (e) {
     if (!(e instanceof AgentFehler)) throw e;
     fehler(`Fehler: ${e.message}\n`);
     const ziel = cfg?.ergebnisDatei ?? rohWert(argv, 'ergebnis-datei');
-    if (ziel) {
+    if (ziel && !(e instanceof ErgebnisDateiFehler)) {
       const anbieter = cfg?.anbieter ?? (rohWert(argv, 'anbieter') === 'gemini' ? 'gemini' : 'claude');
       const modell = cfg?.aktion !== 'auftrag' ? null : anbieter === 'gemini' ? geminiModellId(cfg.modell, cfg.aufwand) : MODELLE[cfg.modell];
-      try {
-        schreibeJson(path.resolve(cwd, ziel), {
-          anbieter,
-          modell,
-          status: 'fehler',
-          fehlerart: 'eingabe',
-          ergebnis: e.message,
-          dauer_s: 0,
-          verbrauch: { eingabe: 0, ausgabe: 0 },
-          zeitpunkt: jetzt().toISOString(),
-        });
-      } catch (w) {
-        fehler(`Ergebnisdatei nicht schreibbar: ${w.message}\n`);
-      }
+      schreibeErgebnis(path.resolve(cwd, ziel), { anbieter, modell, status: 'fehler', fehlerart: 'eingabe', ergebnis: e.message, dauer_s: 0, verbrauch: { eingabe: 0, ausgabe: 0 }, zeitpunkt: jetzt().toISOString() }, fehler);
     }
     return EXIT.eingabe;
   }
