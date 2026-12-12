@@ -6,6 +6,8 @@ Ein Befehl, ein Auftrag, ein Projektordner: `agent "<auftrag>"` lässt Claude im
 
 Seit 0.2.0 gibt es einen zweiten Anbieter: Mit `--anbieter gemini` geht ein Auftrag ohne Dateizugriff an Gemini über die Antigravity CLI `agy` (Abo-Kontingent, kein API-Schlüssel). Auftragsformat, Ergebnisdatei, Exit-Codes und Kostenliste sind für beide gleich; siehe [Zweiter Anbieter](#zweiter-anbieter-gemini-über-die-antigravity-cli).
 
+Seit 0.3.0 schickt `--anbieter antigravity` dieselbe Art Auftrag an Claude Opus 5.5 oder Sonnet 5.5 in Antigravity, auf demselben `agy`-Weg mit denselben Sicherungen, bezahlt aus dem eigenen Kontingent „Claude and GPT models“ des Google-Abos; siehe [Dritter Anbieter](#dritter-anbieter-claude-über-antigravity).
+
 ## Einrichtung
 
 1. Node 20 oder neuer, dann im Repo:
@@ -26,6 +28,7 @@ Beide Startskripte rufen `runpane secrets exec --project claude-api --only ANTHR
 agent "<auftrag>" [--ordner <pfad>] [--modell sonnet|opus|haiku] [--budget <dollar>] [--max-runden <n>]
 agent --auftrag-datei <pfad> [Optionen]
 agent --anbieter gemini "<auftrag>" [--modell carbon|neon|hydrogen] [--aufwand low|medium|high|xhigh] [--zeitlimit <s>]
+agent --anbieter antigravity "<auftrag>" [--modell opus|sonnet] [--aufwand low|medium|high] [--zeitlimit <s>]
 agent --kosten
 agent --stand [--json]
 ```
@@ -37,10 +40,10 @@ agent --stand [--json]
 | `--modell` | `sonnet` | `sonnet` = claude-sonnet-5-5, `opus` = claude-opus-5-5, `haiku` = claude-haiku-5-5 |
 | `--budget` | `2` | harte Kostengrenze in $ je Auftrag (SDK-Option `maxBudgetUsd`) |
 | `--max-runden` | `30` | höchstens so viele Runden (SDK-Option `maxTurns`) |
-| `--anbieter` | `claude` | `claude` oder `gemini` (siehe unten) |
-| `--ergebnis-datei` | | Ergebnis zusätzlich als JSON in diese Datei, gleiches Format für beide Anbieter; der Ordner muss schon da sein |
-| `--kosten` | | Claude: Summe heute, diesen Monat, gesamt; Gemini: Läufe und Tokens; dazu die letzten 20 Läufe |
-| `--stand` | | ein Blick auf beide Töpfe: Gemini-Kontingente und Claude-Kosten heute und im Monat; mit `--json` maschinenlesbar (Felder siehe unten) |
+| `--anbieter` | `claude` | `claude`, `gemini` oder `antigravity` (siehe unten) |
+| `--ergebnis-datei` | | Ergebnis zusätzlich als JSON in diese Datei, gleiches Format für alle Anbieter; der Ordner muss schon da sein |
+| `--kosten` | | Claude: Summe heute, diesen Monat, gesamt; Gemini und Claude über Antigravity getrennt: Läufe und Tokens; dazu die letzten 20 Läufe |
+| `--stand` | | ein Blick auf alle Töpfe: agy-Kontingente (Gemini, Claude über Antigravity) und Claude-API-Kosten heute und im Monat; mit `--json` maschinenlesbar (Felder siehe unten) |
 | `--hilfe` | | alle Optionen und Exit-Codes; auch `-h` und `--help` |
 
 Beispiele:
@@ -59,13 +62,13 @@ Im Kopf der Ausgabe stehen Modell, Ordner, Budget, Rundenzahl sowie Zeilenzahl, 
 
 ### Ergebnisdatei und Exit-Codes
 
-Mit `--ergebnis-datei <pfad>` schreibt `agent` für beide Anbieter dasselbe JSON (die Ausgabe im Terminal bleibt):
+Mit `--ergebnis-datei <pfad>` schreibt `agent` für alle Anbieter dasselbe JSON (die Ausgabe im Terminal bleibt):
 
 ```json
 {"anbieter":"gemini","modell":"gemini-4-neon-medium","status":"fehler","fehlerart":"leer","ergebnis":"…","dauer_s":3.1,"verbrauch":{"eingabe":10176,"ausgabe":109,"denken":100},"zeitpunkt":"2026-12-12T14:30:05.290Z"}
 ```
 
-`status` ist `ok` oder `fehler`, `fehlerart` gibt es nur bei Fehlern. `verbrauch.eingabe` zählt Cache-Tokens mit, `verbrauch.ausgabe` bei Gemini auch die Denk-Tokens (`denken` nennt ihren Anteil). Bei Claude steht statt `denken` der Wert `kosten_usd`. Auch Eingabefehler landen in der Datei, sofern ihr Pfad lesbar war.
+`status` ist `ok` oder `fehler`, `fehlerart` gibt es nur bei Fehlern. `verbrauch.eingabe` zählt Cache-Tokens mit, `verbrauch.ausgabe` bei den `agy`-Modellen auch die Denk-Tokens (`denken` nennt ihren Anteil). Bei Claude über Antigravity meldet `agy` die Cache-Tokens zusätzlich zu `input_tokens`, `agent` zählt sie deshalb dazu. Bei Claude steht statt `denken` der Wert `kosten_usd`. Auch Eingabefehler landen in der Datei, sofern ihr Pfad lesbar war.
 
 Der Ordner der Datei muss schon da sein. Eine Datei aus einem früheren Lauf wird zu Beginn gelöscht: Liegt nach dem Lauf eine Datei da, gehört sie zu diesem Lauf. Lässt sie sich nicht schreiben, endet `agent` mit Exit 2 und das Ergebnis steht nur in der Ausgabe.
 
@@ -73,9 +76,9 @@ Der Ordner der Datei muss schon da sein. Eine Datei aus einem früheren Lauf wir
 |---|---|---|---|
 | 0 | | erledigt | |
 | 1 | keine Ergebnisdatei | unerwarteter Fehler im Werkzeug selbst | Meldung auf stderr lesen |
-| 2 | `eingabe` | falsche Option, kein Schlüssel, Auftragsdatei fehlt, Auftrag für Gemini zu lang, Ergebnisdatei nicht schreibbar | Aufruf korrigieren |
+| 2 | `eingabe` | falsche Option, kein Schlüssel, Auftragsdatei fehlt, Auftrag für `agy` zu lang, Ergebnisdatei nicht schreibbar | Aufruf korrigieren |
 | 3 | `anbieter`, `kontingent` | Anbieter nicht erreichbar oder Fehler, Kontingent oder `--budget` erschöpft | anderen Anbieter nehmen |
-| 4 | `leer`, `verweigert` | leere Antwort, bei Gemini oft weil es Dateien lesen wollte | Inhalt in den Auftrag legen, neu stellen |
+| 4 | `leer`, `verweigert` | leere Antwort, bei `agy` oft weil das Modell Dateien lesen wollte | Inhalt in den Auftrag legen, neu stellen |
 | 5 | `zeit` | Zeitlimit überschritten | kleiner schneiden oder `--zeitlimit` erhöhen |
 
 Bei Claude zählen `abgebrochen` (u. a. falsche Schlüsselquelle, Rundengrenze) als `anbieter` und `budget` als `kontingent`, beides Exit 3 (bis 0.1.0 war das Exit 1).
@@ -85,10 +88,10 @@ Bei Claude zählen `abgebrochen` (u. a. falsche Schlüsselquelle, Rundengrenze) 
 `agent --stand --json` gibt genau ein JSON-Objekt auf stdout aus, immer mit denselben Feldern, und endet mit Exit 0, auch wenn `agy` fehlt:
 
 ```json
-{"zeitpunkt":"2026-12-12T14:52:34.736Z","gemini":{"erreichbar":true,"fehler":null,"gruppen":[{"name":"Gemini Models","toepfe":[{"fenster":"weekly","frei_prozent":98,"zuruecksetzung":"2026-12-19T14:18:46Z"},{"fenster":"5h","frei_prozent":97,"zuruecksetzung":"2026-12-12T19:18:46Z"}]}]},"claude":{"heute_usd":0.0123,"laeufe_heute":1,"monat_usd":0.4,"laeufe_monat":12}}
+{"zeitpunkt":"2026-12-12T14:52:34.736Z","gemini":{"erreichbar":true,"fehler":null,"gruppen":[{"name":"Gemini Models","anbieter":"gemini","toepfe":[{"fenster":"weekly","frei_prozent":98,"zuruecksetzung":"2026-12-19T14:18:46Z"},{"fenster":"5h","frei_prozent":97,"zuruecksetzung":"2026-12-12T19:18:46Z"}]},{"name":"Claude and GPT models","anbieter":"antigravity","toepfe":[{"fenster":"weekly","frei_prozent":100,"zuruecksetzung":null},{"fenster":"5h","frei_prozent":100,"zuruecksetzung":null}]}]},"claude":{"heute_usd":0.0123,"laeufe_heute":1,"monat_usd":0.4,"laeufe_monat":12}}
 ```
 
-`gemini.erreichbar` sagt, ob `agy usage` geantwortet hat. Wenn nicht, steht der Grund in `gemini.fehler` und `gruppen` ist leer; sonst ist `fehler` `null`. Die Namen der Gruppen und die Fenster (`weekly`, `5h`) kommen unverändert von `agy`. `frei_prozent` ist eine ganze Zahl von 0 bis 100 oder `null`, wenn `agy` keinen Wert nennt; `zuruecksetzung` ist eine UTC-Zeit oder `null`. `claude` zählt nur die Läufe aus der eigenen Kostenliste.
+`gemini.erreichbar` sagt, ob `agy usage` geantwortet hat. Wenn nicht, steht der Grund in `gemini.fehler` und `gruppen` ist leer; sonst ist `fehler` `null`. Die Namen der Gruppen und die Fenster (`weekly`, `5h`) kommen unverändert von `agy`. Jede Gruppe trägt `anbieter`, den Wert für `--anbieter`, der aus ihr zahlt (`gemini` für „Gemini Models“, `antigravity` für „Claude and GPT models“), oder `null` bei einer Gruppe, die `agent` nicht kennt. Der Schlüssel `gemini` enthält alle `agy`-Gruppen; er behält seinen Namen, damit bestehende Aufrufer weiter funktionieren. `frei_prozent` ist eine ganze Zahl von 0 bis 100 oder `null`, wenn `agy` keinen Wert nennt; `zuruecksetzung` ist eine UTC-Zeit oder `null`. `claude` zählt nur die Läufe aus der eigenen Kostenliste.
 
 ## Protokoll
 
@@ -98,7 +101,7 @@ Jeder Lauf wird als eine Zeile in `%USERPROFILE%\.guthaben-agent\laeufe.jsonl` a
 {"zeit":"2026-12-05T22:40:00.000Z","anbieter":"claude","ordner":"C:\\Projekte\\x","modell":"claude-haiku-5-5","auftrag":"…","kosten_usd":0.0123,"tokens":{"eingabe":100,"ausgabe":50,"cache_lesen":10,"cache_schreiben":5},"ergebnis":"ok"}
 ```
 
-`ergebnis` ist `ok`, `abgebrochen` oder `budget`, bei Gemini `ok` oder die `fehlerart`. Gemini-Zeilen haben `kosten_usd: 0` und die Tokens `eingabe`, `ausgabe`, `denken`, `cache_lesen`. Zeilen ohne `anbieter` (vor 0.2.0) zählen als `claude`. Die Kosten sind die Schätzung des SDK (`total_cost_usd`), keine Rechnung; maßgeblich bleibt die Abrechnung in der Claude Console.
+`ergebnis` ist `ok`, `abgebrochen` oder `budget`, bei Gemini und Antigravity `ok` oder die `fehlerart`. Diese Zeilen haben `kosten_usd: 0` und die Tokens `eingabe`, `ausgabe`, `denken`, `cache_lesen`. Zeilen ohne `anbieter` (vor 0.2.0) zählen als `claude`. Die Kosten sind die Schätzung des SDK (`total_cost_usd`), keine Rechnung; maßgeblich bleibt die Abrechnung in der Claude Console.
 
 Mehrere Läufe dürfen gleichzeitig laufen: Jede Zeile wird in einem Stück angehängt (gemessen mit 12 Prozessen zugleich, keine zerrissene Zeile). Lässt sich die Datei bei einem Gemini-Lauf nicht schreiben, gibt es nur eine Warnung und das Ergebnis bleibt.
 
@@ -154,6 +157,25 @@ Grenzen:
 - Länge: Der Auftrag geht als Argument an `agy`, und Windows nimmt je Prozessstart höchstens 32.766 Zeichen. Für den Auftrag bleiben rund 32.600 Zeichen, bei vielen Anführungszeichen weniger (jedes zählt doppelt). Längere Aufträge lehnt `agent` vor dem Start als Eingabefehler ab (Exit 2) und nennt, wie viele Zeichen zu viel sind.
 - Das Zeitlimit ist unter Windows geprüft. Unter Linux und macOS beendet es nur `agy` selbst, nicht dessen Unterprozesse.
 - `agent --stand` zeigt für Claude nur die Kosten aus der eigenen Kostenliste, nicht den Kontostand in der Claude Console.
+
+## Dritter Anbieter: Claude über Antigravity
+
+`--anbieter antigravity` gibt den Auftrag an Claude Opus 5.5 oder Sonnet 5.5 in Google Antigravity, über denselben `agy`-Aufruf wie Gemini. Gedacht für die Zeit, in der das Wochenlimit des Claude-Abos knapp wird: klar umrissene, unkritische Aufträge, deren Inhalt vollständig im Auftrag steht, bezahlt aus dem eigenen Kontingent „Claude and GPT models“ des Google-Abos (`agent --stand` zeigt es).
+
+**Vor der Nutzung lesen:**
+
+- Antigravity verlangt für Claude-Modelle eingeschaltete Datenerfassung. Der Auftrag geht an Google und kann dort verwendet werden. Nur unkritische Inhalte schicken: keine Kundendaten, Zugangsdaten, privaten Notizen oder sonst Vertrauliches.
+- Das Modell hat dort keine Projektregeln, Skills oder MCP-Server und keinen Dateizugriff. Alles Nötige gehört in den Auftrag.
+
+| Option | Standard | Bedeutung |
+|---|---|---|
+| `--modell` | `sonnet` | `opus` oder `sonnet` |
+| `--aufwand` | `medium` | `low`, `medium` oder `high` (kein `xhigh`); ergibt das Modell `claude-<modell>-5-5-<aufwand>` |
+| `--zeitlimit` | `300` | wie bei Gemini |
+
+Alles andere teilt sich der Anbieter mit Gemini, es gibt nur einen Code-Pfad: Planungsmodus, leerer Temp-Ordner, Start ohne Shell, bereinigte Umgebung, Längenprüfung, Zeitlimit, Fehlerarten, Prüfung auf die Moduswarnung, Ergebnisdatei und Exit-Codes. Läufe stehen mit `anbieter: "antigravity"` in der Kostenliste, `agent --kosten` zeigt sie getrennt. `--ordner`, `--budget` und `--max-runden` werden wie bei Gemini abgelehnt. Die Einrichtung ist dieselbe wie bei Gemini (`agy login`), der Claude-API-Schlüssel wird nicht gebraucht. Alle Grenzen aus dem Gemini-Abschnitt gelten genauso.
+
+Geprüft mit `agy` 1.5.30: Der Planungsmodus gilt auch für die Claude-Modelle (eine Bitte, eine Datei anzulegen, wurde verweigert, der Ordner blieb leer, keine Warnung).
 
 ## Grenzen
 

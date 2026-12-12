@@ -6,6 +6,8 @@ One command, one task, one project folder: `agent "<task>"` lets Claude read, se
 
 Since 0.2.0 there is a second provider: `--anbieter gemini` sends a self-contained task, without file access, to Gemini through the Antigravity CLI `agy` (subscription quota, no API key). Both providers share one task format, one result file format, one set of exit codes and one cost log; see [Second provider](#second-provider-gemini-via-antigravity-cli).
 
+Since 0.3.0 `--anbieter antigravity` sends the same kind of task to Claude Opus 5.5 or Sonnet 5.5 inside Antigravity, on the same `agy` path with the same safeguards, paid from the separate "Claude and GPT models" quota of the Google subscription; see [Third provider](#third-provider-claude-via-antigravity).
+
 ![Demo: the agent fixes a failing test in a small project for a fraction of a cent](docs/demo.gif)
 
 <sub>A real run with Claude Haiku on a small example project: 6 tool calls, all tests green, cost 0.0023 USD. Only the folder path is shortened. The status lines are German: <i>Ergebnis</i> = result, <i>Kosten</i> = cost.</sub>
@@ -16,8 +18,9 @@ Since 0.2.0 there is a second provider: `--anbieter gemini` sends a self-contain
 agent "<task>" [--ordner <path>] [--modell sonnet|opus|haiku] [--budget <dollars>] [--max-runden <n>]
 agent --auftrag-datei <file> [options]     # multi-line task from a UTF-8 file
 agent --anbieter gemini "<task>" [--modell carbon|neon|hydrogen] [--aufwand low|medium|high|xhigh] [--zeitlimit <s>]
+agent --anbieter antigravity "<task>" [--modell opus|sonnet] [--aufwand low|medium|high] [--zeitlimit <s>]
 agent --kosten                             # spend today, this month, in total, last 20 runs
-agent --stand [--json]                     # both pots at a glance: Gemini quotas, Claude spend
+agent --stand [--json]                     # all pots at a glance: agy quotas, Claude API spend
 ```
 
 | Option | Default | Meaning |
@@ -27,21 +30,21 @@ agent --stand [--json]                     # both pots at a glance: Gemini quota
 | `--budget` | `2` | hard cost limit in USD per task (SDK `maxBudgetUsd`) |
 | `--max-runden` | `30` | maximum number of turns (SDK `maxTurns`) |
 | `--auftrag-datei` | | read the task from a file (cmd.exe cuts arguments at the first line break) |
-| `--anbieter` | `claude` | provider: `claude` or `gemini` |
-| `--ergebnis-datei` | | also write the result as JSON to this file, same format for both providers; its folder must exist |
+| `--anbieter` | `claude` | provider: `claude`, `gemini` or `antigravity` |
+| `--ergebnis-datei` | | also write the result as JSON to this file, same format for all providers; its folder must exist |
 | `--hilfe` | | all options and exit codes (German); `-h` and `--help` work too |
 
 Every run is appended to `%USERPROFILE%\.guthaben-agent\laeufe.jsonl` with provider (`anbieter`), model, folder, task, cost, tokens and result. Lines written before 0.2.0 have no `anbieter` and count as `claude`.
 
 ### Result file and exit codes
 
-With `--ergebnis-datei <path>` both providers write the same JSON (terminal output stays as it is):
+With `--ergebnis-datei <path>` all providers write the same JSON (terminal output stays as it is):
 
 ```json
 {"anbieter":"gemini","modell":"gemini-4-neon-medium","status":"fehler","fehlerart":"leer","ergebnis":"…","dauer_s":3.1,"verbrauch":{"eingabe":10176,"ausgabe":109,"denken":100},"zeitpunkt":"2026-12-12T14:30:05.290Z"}
 ```
 
-`status` is `ok` or `fehler` (error); `fehlerart` (error kind) is only present on errors. `verbrauch.eingabe` (input) includes cached tokens, `verbrauch.ausgabe` (output) includes Gemini's thinking tokens (`denken` is their share). Claude results carry `kosten_usd` instead of `denken`. Input errors are written to the file too, as long as its path could be read.
+`status` is `ok` or `fehler` (error); `fehlerart` (error kind) is only present on errors. `verbrauch.eingabe` (input) includes cached tokens, `verbrauch.ausgabe` (output) includes the thinking tokens of the `agy` models (`denken` is their share). For Claude via Antigravity, `agy` reports cached tokens on top of `input_tokens`, so `agent` adds them. Claude results carry `kosten_usd` instead of `denken`. Input errors are written to the file too, as long as its path could be read.
 
 The folder of the file must exist. A file left from an earlier run is deleted at the start, so a file found after the run always belongs to this run. If it cannot be written, `agent` exits with 2 and the result is only in the terminal output.
 
@@ -49,9 +52,9 @@ The folder of the file must exist. A file left from an earlier run is deleted at
 |---|---|---|---|
 | 0 | | done | |
 | 1 | no result file | unexpected error in the tool itself | read the message on stderr |
-| 2 | `eingabe` | bad option, no key, missing task file, task too long for Gemini, result file not writable | fix the call |
+| 2 | `eingabe` | bad option, no key, missing task file, task too long for `agy`, result file not writable | fix the call |
 | 3 | `anbieter`, `kontingent` | provider unreachable or failed, quota or `--budget` exhausted | switch provider |
-| 4 | `leer`, `verweigert` | empty answer, with Gemini usually because it tried to read files | put the content into the task and retry |
+| 4 | `leer`, `verweigert` | empty answer, with `agy` usually because the model tried to read files | put the content into the task and retry |
 | 5 | `zeit` | time limit exceeded | split the task or raise `--zeitlimit` |
 
 For Claude, an aborted run (wrong key source, turn limit) maps to `anbieter` and a budget stop to `kontingent`, both exit 3 (exit 1 up to 0.1.0).
@@ -61,10 +64,10 @@ For Claude, an aborted run (wrong key source, turn limit) maps to `anbieter` and
 `agent --stand --json` prints exactly one JSON object on stdout, always with the same fields, and exits with 0 even when `agy` is missing:
 
 ```json
-{"zeitpunkt":"2026-12-12T14:52:34.736Z","gemini":{"erreichbar":true,"fehler":null,"gruppen":[{"name":"Gemini Models","toepfe":[{"fenster":"weekly","frei_prozent":98,"zuruecksetzung":"2026-12-19T14:18:46Z"},{"fenster":"5h","frei_prozent":97,"zuruecksetzung":"2026-12-12T19:18:46Z"}]}]},"claude":{"heute_usd":0.0123,"laeufe_heute":1,"monat_usd":0.4,"laeufe_monat":12}}
+{"zeitpunkt":"2026-12-12T14:52:34.736Z","gemini":{"erreichbar":true,"fehler":null,"gruppen":[{"name":"Gemini Models","anbieter":"gemini","toepfe":[{"fenster":"weekly","frei_prozent":98,"zuruecksetzung":"2026-12-19T14:18:46Z"},{"fenster":"5h","frei_prozent":97,"zuruecksetzung":"2026-12-12T19:18:46Z"}]},{"name":"Claude and GPT models","anbieter":"antigravity","toepfe":[{"fenster":"weekly","frei_prozent":100,"zuruecksetzung":null},{"fenster":"5h","frei_prozent":100,"zuruecksetzung":null}]}]},"claude":{"heute_usd":0.0123,"laeufe_heute":1,"monat_usd":0.4,"laeufe_monat":12}}
 ```
 
-`gemini.erreichbar` (reachable) tells whether `agy usage` answered. If not, `gemini.fehler` holds the reason and `gruppen` (groups) is empty; otherwise `fehler` is `null`. Group names and windows (`fenster`: `weekly`, `5h`) are passed through from `agy`. `frei_prozent` (percent left) is an integer from 0 to 100, or `null` when `agy` gives no value; `zuruecksetzung` (reset) is a UTC time or `null`. `claude` only counts runs from the local cost log (`heute` = today, `monat` = this month, `laeufe` = runs).
+`gemini.erreichbar` (reachable) tells whether `agy usage` answered. If not, `gemini.fehler` holds the reason and `gruppen` (groups) is empty; otherwise `fehler` is `null`. Group names and windows (`fenster`: `weekly`, `5h`) are passed through from `agy`. Each group carries `anbieter`, the `--anbieter` value it pays for (`gemini` for "Gemini Models", `antigravity` for "Claude and GPT models"), or `null` for a group `agent` does not know. The key `gemini` holds all `agy` groups; it keeps its name so existing callers do not break. `frei_prozent` (percent left) is an integer from 0 to 100, or `null` when `agy` gives no value; `zuruecksetzung` (reset) is a UTC time or `null`. `claude` only counts runs from the local cost log (`heute` = today, `monat` = this month, `laeufe` = runs).
 
 ## Guard rails
 
@@ -118,6 +121,25 @@ Limits:
 - Length: the task is passed to `agy` as an argument, and Windows accepts at most 32,766 characters per process start. That leaves about 32,600 characters for the task, fewer with many double quotes (each counts twice). Longer tasks are rejected before the start as an input error (exit 2), with the number of characters over the limit.
 - The time limit is verified on Windows. On Linux and macOS it only kills `agy` itself, not its child processes.
 - For Claude, `agent --stand` only shows the spend from the local cost log, not the balance in the Claude Console.
+
+## Third provider: Claude via Antigravity
+
+`--anbieter antigravity` hands the task to Claude Opus 5.5 or Sonnet 5.5 inside Google Antigravity, through the same `agy` call as Gemini. It is meant for the moment when the weekly limit of the Claude subscription runs short: well-scoped, uncritical tasks that are fully contained in the task text, paid from the separate "Claude and GPT models" quota of the Google subscription (`agent --stand` shows it).
+
+**Read this before using it:**
+
+- Antigravity requires data collection to be switched on for Claude models. The task goes to Google and may be used there. Only send uncritical content: no customer data, credentials, private notes or anything confidential.
+- The model has none of your project rules, skills or MCP servers there, and no file access. Everything it needs has to be in the task.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--modell` | `sonnet` | `opus` or `sonnet` |
+| `--aufwand` | `medium` | effort `low`, `medium` or `high` (no `xhigh`); gives the model `claude-<model>-5-5-<effort>` |
+| `--zeitlimit` | `300` | as for Gemini |
+
+Everything else is shared with Gemini, there is only one code path: plan mode, empty temp folder, no shell, scrubbed environment, length check, time limit, error kinds, the plan mode warning check, the result file and the exit codes. Runs are logged with `anbieter: "antigravity"` and shown separately by `agent --kosten`. `--ordner`, `--budget` and `--max-runden` are rejected, as for Gemini. Setup is the same as for Gemini (`agy login`); the Claude API key is not needed. All limits of the Gemini section apply as well.
+
+Verified with `agy` 1.5.30: plan mode also holds for the Claude models (a request to create a file was denied, the folder stayed empty, no warning).
 
 ## Setup
 
