@@ -28,7 +28,8 @@ agent --stand [--json]                     # both pots at a glance: Gemini quota
 | `--max-runden` | `30` | maximum number of turns (SDK `maxTurns`) |
 | `--auftrag-datei` | | read the task from a file (cmd.exe cuts arguments at the first line break) |
 | `--anbieter` | `claude` | provider: `claude` or `gemini` |
-| `--ergebnis-datei` | | also write the result as JSON to this file, same format for both providers |
+| `--ergebnis-datei` | | also write the result as JSON to this file, same format for both providers; its folder must exist |
+| `--hilfe` | | all options and exit codes (German); `-h` and `--help` work too |
 
 Every run is appended to `%USERPROFILE%\.guthaben-agent\laeufe.jsonl` with provider (`anbieter`), model, folder, task, cost, tokens and result. Lines written before 0.2.0 have no `anbieter` and count as `claude`.
 
@@ -42,15 +43,28 @@ With `--ergebnis-datei <path>` both providers write the same JSON (terminal outp
 
 `status` is `ok` or `fehler` (error); `fehlerart` (error kind) is only present on errors. `verbrauch.eingabe` (input) includes cached tokens, `verbrauch.ausgabe` (output) includes Gemini's thinking tokens (`denken` is their share). Claude results carry `kosten_usd` instead of `denken`. Input errors are written to the file too, as long as its path could be read.
 
+The folder of the file must exist. A file left from an earlier run is deleted at the start, so a file found after the run always belongs to this run. If it cannot be written, `agent` exits with 2 and the result is only in the terminal output.
+
 | Exit | `fehlerart` | Meaning | What the caller can do |
 |---|---|---|---|
 | 0 | | done | |
-| 2 | `eingabe` | bad option, no key, missing task file | fix the call |
+| 1 | no result file | unexpected error in the tool itself | read the message on stderr |
+| 2 | `eingabe` | bad option, no key, missing task file, task too long for Gemini, result file not writable | fix the call |
 | 3 | `anbieter`, `kontingent` | provider unreachable or failed, quota or `--budget` exhausted | switch provider |
 | 4 | `leer`, `verweigert` | empty answer, with Gemini usually because it tried to read files | put the content into the task and retry |
 | 5 | `zeit` | time limit exceeded | split the task or raise `--zeitlimit` |
 
 For Claude, an aborted run (wrong key source, turn limit) maps to `anbieter` and a budget stop to `kontingent`, both exit 3 (exit 1 up to 0.1.0).
+
+### Status as JSON
+
+`agent --stand --json` prints exactly one JSON object on stdout, always with the same fields, and exits with 0 even when `agy` is missing:
+
+```json
+{"zeitpunkt":"2026-12-12T14:52:34.736Z","gemini":{"erreichbar":true,"fehler":null,"gruppen":[{"name":"Gemini Models","toepfe":[{"fenster":"weekly","frei_prozent":98,"zuruecksetzung":"2026-12-19T14:18:46Z"},{"fenster":"5h","frei_prozent":97,"zuruecksetzung":"2026-12-12T19:18:46Z"}]}]},"claude":{"heute_usd":0.0123,"laeufe_heute":1,"monat_usd":0.4,"laeufe_monat":12}}
+```
+
+`gemini.erreichbar` (reachable) tells whether `agy usage` answered. If not, `gemini.fehler` holds the reason and `gruppen` (groups) is empty; otherwise `fehler` is `null`. Group names and windows (`fenster`: `weekly`, `5h`) are passed through from `agy`. `frei_prozent` (percent left) is an integer from 0 to 100, or `null` when `agy` gives no value; `zuruecksetzung` (reset) is a UTC time or `null`. `claude` only counts runs from the local cost log (`heute` = today, `monat` = this month, `laeufe` = runs).
 
 ## Guard rails
 
@@ -82,7 +96,7 @@ Setup:
 |---|---|---|
 | `--modell` | `neon` | `carbon`, `neon` or `hydrogen` |
 | `--aufwand` | `medium` | effort `low`, `medium`, `high`, `xhigh` (`carbon` up to `high`); gives the model `gemini-4-<model>-<effort>` |
-| `--zeitlimit` | `300` | seconds; then `agy` and its child processes are killed (exit 5) |
+| `--zeitlimit` | `300` | seconds (at most 86400); then `agy` and its child processes are killed (exit 5), and `agent` returns a few seconds after the limit even if a child process hangs |
 
 `--ordner`, `--budget` and `--max-runden` are Claude-only and rejected with a message for Gemini, just like `--aufwand` and `--zeitlimit` for Claude.
 
@@ -91,14 +105,18 @@ Security model:
 - `agy` always runs with `--mode plan` (plan mode, no file changes) in a freshly created, empty temp folder that is deleted afterwards. The user's folder is never handed over.
 - The content belongs in the task. A fixed sentence is put in front of every task, telling Gemini (in German) not to use tools or read files because everything it needs is in the task. If Gemini still tries to read files via Bash, plan mode denies it and the answer comes back empty; `agent` reports that as an error (`leer` or `verweigert`) even though `agy` says `SUCCESS`.
 - `agy.exe` is started without a shell and gets the task as a single argument, so line breaks, quotes and non-ASCII characters arrive intact (through `agent.cmd`, multi-line tasks still need `--auftrag-datei`).
-- `agy` gets an environment without `ANTHROPIC_*` and `CLAUDE_CODE_*` variables.
-- Deliberately not used: `--disable-slash-commands`. `agy` 1.5.30 warns that it makes `--mode plan` ineffective.
+- Only the model (from a fixed list) and the task reach `agy` from the call. The task always starts with the fixed sentence, so it can be read neither as an option nor as a slash command; plan mode cannot be switched off through `agent`.
+- `agy` gets a scrubbed environment: no `ANTHROPIC_*`, `CLAUDE*` or `PANE_*` (keys and leftovers of the calling session), no `AGY_*`, `ANTIGRAVITY_*`, `GEMINI_*` or `GOOGLE_*` (with `GEMINI_API_KEY` or `AGY_ADC_AUTH`, `agy` would bill a key or a cloud project instead of the subscription; only `AGY_CA_CERT` stays, for corporate proxies), and nothing whose name looks like a secret (token, secret, password, key, credential).
+- Deliberately not used: `--disable-slash-commands` (`agy` 1.5.30 warns that it makes `--mode plan` ineffective) and passing the task on stdin (with `agy` 1.5.30 there was no evidence that `--mode plan` takes effect there). If `agy` warns that the mode is not in effect, `agent` discards the answer (kind `anbieter`).
 
 Limits:
 
-- `agy` keeps conversation history and plans in its own folder in the user profile, not in the temp folder. Whatever is in the task ends up there and at Google.
+- `agy` keeps conversation history and plans in its own folder in the user profile, not in the temp folder (with `agy` 1.5.30 under `%USERPROFILE%\.gemini\antigravity-cli`, as a conversation and as a transcript). Whatever is in the task ends up there and at Google. `agent` itself only writes the first 120 characters of the task to the cost log, as it does for Claude.
+- While it runs, the task is part of the command line of `agy` and therefore visible to other programs on the same machine (process list).
 - How `agy` answers when the quota is used up is not documented. `agent` treats any status other than `SUCCESS`, a non-zero exit and unreadable JSON as errors; if the raw text mentions quota, rate limit, exhausted or 429 the kind is `kontingent`, otherwise `anbieter`. The shortened raw text is part of the result.
 - Asked to act (create a file, run a command), Gemini answers in plan mode with a plan instead of a result.
+- Length: the task is passed to `agy` as an argument, and Windows accepts at most 32,766 characters per process start. That leaves about 32,600 characters for the task, fewer with many double quotes (each counts twice). Longer tasks are rejected before the start as an input error (exit 2), with the number of characters over the limit.
+- The time limit is verified on Windows. On Linux and macOS it only kills `agy` itself, not its child processes.
 - For Claude, `agent --stand` only shows the spend from the local cost log, not the balance in the Claude Console.
 
 ## Setup

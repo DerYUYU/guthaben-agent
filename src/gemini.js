@@ -27,8 +27,8 @@ export const agyDatei = (plattform = process.platform) => (plattform === 'win32'
  * Argumente für agy. Aus dem Aufruf kommen nur das Modell (aus der festen Liste) und der Auftrag.
  * Der Auftrag ist ein einziges Argument und beginnt immer mit dem Vorsatz: Er kann deshalb weder
  * als Option noch als Slash-Befehl gelesen werden, und --mode plan lässt sich nicht aushebeln.
- * Bewusst über -p und nicht über stdin: agy 1.5.30 wendet --mode plan auf einen Auftrag aus stdin
- * nicht an. Kein --disable-slash-commands: das hebt den Planungsmodus ebenfalls auf.
+ * Bewusst über -p und nicht über stdin: Bei agy 1.5.30 ließ sich nicht nachweisen, dass --mode plan
+ * für einen Auftrag aus stdin gilt. Kein --disable-slash-commands: das hebt den Planungsmodus auf.
  */
 export const geminiArgs = (cfg) => ['-p', `${VORSATZ}\n\n${cfg.auftrag}`, '--mode', 'plan', '--model', geminiModellId(cfg.modell, cfg.aufwand), '--output-format', 'json'];
 

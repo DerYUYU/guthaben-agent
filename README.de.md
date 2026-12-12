@@ -38,9 +38,10 @@ agent --stand [--json]
 | `--budget` | `2` | harte Kostengrenze in $ je Auftrag (SDK-Option `maxBudgetUsd`) |
 | `--max-runden` | `30` | höchstens so viele Runden (SDK-Option `maxTurns`) |
 | `--anbieter` | `claude` | `claude` oder `gemini` (siehe unten) |
-| `--ergebnis-datei` | | Ergebnis zusätzlich als JSON in diese Datei, gleiches Format für beide Anbieter |
+| `--ergebnis-datei` | | Ergebnis zusätzlich als JSON in diese Datei, gleiches Format für beide Anbieter; der Ordner muss schon da sein |
 | `--kosten` | | Claude: Summe heute, diesen Monat, gesamt; Gemini: Läufe und Tokens; dazu die letzten 20 Läufe |
-| `--stand` | | ein Blick auf beide Töpfe: Gemini-Kontingente und Claude-Kosten heute und im Monat; mit `--json` maschinenlesbar |
+| `--stand` | | ein Blick auf beide Töpfe: Gemini-Kontingente und Claude-Kosten heute und im Monat; mit `--json` maschinenlesbar (Felder siehe unten) |
+| `--hilfe` | | alle Optionen und Exit-Codes; auch `-h` und `--help` |
 
 Beispiele:
 
@@ -66,15 +67,28 @@ Mit `--ergebnis-datei <pfad>` schreibt `agent` für beide Anbieter dasselbe JSON
 
 `status` ist `ok` oder `fehler`, `fehlerart` gibt es nur bei Fehlern. `verbrauch.eingabe` zählt Cache-Tokens mit, `verbrauch.ausgabe` bei Gemini auch die Denk-Tokens (`denken` nennt ihren Anteil). Bei Claude steht statt `denken` der Wert `kosten_usd`. Auch Eingabefehler landen in der Datei, sofern ihr Pfad lesbar war.
 
+Der Ordner der Datei muss schon da sein. Eine Datei aus einem früheren Lauf wird zu Beginn gelöscht: Liegt nach dem Lauf eine Datei da, gehört sie zu diesem Lauf. Lässt sie sich nicht schreiben, endet `agent` mit Exit 2 und das Ergebnis steht nur in der Ausgabe.
+
 | Exit | `fehlerart` | Bedeutung | Was der Aufrufer tun kann |
 |---|---|---|---|
 | 0 | | erledigt | |
-| 2 | `eingabe` | falsche Option, kein Schlüssel, Auftragsdatei fehlt | Aufruf korrigieren |
+| 1 | keine Ergebnisdatei | unerwarteter Fehler im Werkzeug selbst | Meldung auf stderr lesen |
+| 2 | `eingabe` | falsche Option, kein Schlüssel, Auftragsdatei fehlt, Auftrag für Gemini zu lang, Ergebnisdatei nicht schreibbar | Aufruf korrigieren |
 | 3 | `anbieter`, `kontingent` | Anbieter nicht erreichbar oder Fehler, Kontingent oder `--budget` erschöpft | anderen Anbieter nehmen |
 | 4 | `leer`, `verweigert` | leere Antwort, bei Gemini oft weil es Dateien lesen wollte | Inhalt in den Auftrag legen, neu stellen |
 | 5 | `zeit` | Zeitlimit überschritten | kleiner schneiden oder `--zeitlimit` erhöhen |
 
 Bei Claude zählen `abgebrochen` (u. a. falsche Schlüsselquelle, Rundengrenze) als `anbieter` und `budget` als `kontingent`, beides Exit 3 (bis 0.1.0 war das Exit 1).
+
+### Stand als JSON
+
+`agent --stand --json` gibt genau ein JSON-Objekt auf stdout aus, immer mit denselben Feldern, und endet mit Exit 0, auch wenn `agy` fehlt:
+
+```json
+{"zeitpunkt":"2026-12-12T14:52:34.736Z","gemini":{"erreichbar":true,"fehler":null,"gruppen":[{"name":"Gemini Models","toepfe":[{"fenster":"weekly","frei_prozent":98,"zuruecksetzung":"2026-12-19T14:18:46Z"},{"fenster":"5h","frei_prozent":97,"zuruecksetzung":"2026-12-12T19:18:46Z"}]}]},"claude":{"heute_usd":0.0123,"laeufe_heute":1,"monat_usd":0.4,"laeufe_monat":12}}
+```
+
+`gemini.erreichbar` sagt, ob `agy usage` geantwortet hat. Wenn nicht, steht der Grund in `gemini.fehler` und `gruppen` ist leer; sonst ist `fehler` `null`. Die Namen der Gruppen und die Fenster (`weekly`, `5h`) kommen unverändert von `agy`. `frei_prozent` ist eine ganze Zahl von 0 bis 100 oder `null`, wenn `agy` keinen Wert nennt; `zuruecksetzung` ist eine UTC-Zeit oder `null`. `claude` zählt nur die Läufe aus der eigenen Kostenliste.
 
 ## Protokoll
 
@@ -85,6 +99,8 @@ Jeder Lauf wird als eine Zeile in `%USERPROFILE%\.guthaben-agent\laeufe.jsonl` a
 ```
 
 `ergebnis` ist `ok`, `abgebrochen` oder `budget`, bei Gemini `ok` oder die `fehlerart`. Gemini-Zeilen haben `kosten_usd: 0` und die Tokens `eingabe`, `ausgabe`, `denken`, `cache_lesen`. Zeilen ohne `anbieter` (vor 0.2.0) zählen als `claude`. Die Kosten sind die Schätzung des SDK (`total_cost_usd`), keine Rechnung; maßgeblich bleibt die Abrechnung in der Claude Console.
+
+Mehrere Läufe dürfen gleichzeitig laufen: Jede Zeile wird in einem Stück angehängt (gemessen mit 12 Prozessen zugleich, keine zerrissene Zeile). Lässt sich die Datei bei einem Gemini-Lauf nicht schreiben, gibt es nur eine Warnung und das Ergebnis bleibt.
 
 ## Was der Agent darf
 
@@ -116,7 +132,7 @@ Einrichtung:
 |---|---|---|
 | `--modell` | `neon` | `carbon`, `neon` oder `hydrogen` |
 | `--aufwand` | `medium` | `low`, `medium`, `high`, `xhigh` (`carbon` nur bis `high`); ergibt das Modell `gemini-4-<modell>-<aufwand>` |
-| `--zeitlimit` | `300` | Sekunden, danach wird `agy` samt Unterprozessen beendet (Exit 5) |
+| `--zeitlimit` | `300` | Sekunden (höchstens 86400), danach wird `agy` samt Unterprozessen beendet (Exit 5); `agent` kehrt wenige Sekunden nach dem Limit zurück, auch wenn ein Unterprozess hängt |
 
 `--ordner`, `--budget` und `--max-runden` gelten nur für Claude und werden bei Gemini mit einer Meldung abgelehnt, ebenso `--aufwand` und `--zeitlimit` bei Claude.
 
@@ -125,14 +141,18 @@ Sicherheitsmodell:
 - `agy` läuft immer mit `--mode plan` (Planungsmodus, ändert keine Dateien) und in einem frisch angelegten, leeren Temp-Ordner, der danach gelöscht wird. Der Ordner des Nutzers wird nie übergeben.
 - Der Inhalt gehört in den Auftrag. Dem Auftrag wird fest vorangestellt: „Nutze keine Werkzeuge und lies keine Dateien. Alles Nötige steht in diesem Auftrag.“ Will Gemini trotzdem Dateien per Bash lesen, verweigert der Planungsmodus das und die Antwort ist leer; `agent` meldet das als Fehler (`leer` oder `verweigert`), auch wenn `agy` `SUCCESS` sagt.
 - `agy.exe` wird ohne Shell gestartet, der Auftrag geht als ein Argument hinein. Zeilenumbrüche, Anführungszeichen und Umlaute kommen unverändert an (für den Weg über `agent.cmd` gilt trotzdem: mehrzeilig nur per `--auftrag-datei`).
-- `agy` bekommt eine Umgebung ohne `ANTHROPIC_*`- und `CLAUDE_CODE_*`-Variablen.
-- Bewusst nicht benutzt: `--disable-slash-commands`. `agy` 1.5.30 warnt, dass `--mode plan` damit wirkungslos wird.
+- Aus dem Aufruf gelangen nur das Modell (feste Liste) und der Auftrag zu `agy`. Der Auftrag beginnt immer mit dem vorangestellten Satz, er kann also weder als Option noch als Slash-Befehl gelesen werden; der Planungsmodus lässt sich über `agent` nicht abschalten.
+- `agy` bekommt eine bereinigte Umgebung: ohne `ANTHROPIC_*`, `CLAUDE*` und `PANE_*` (Schlüssel und Reste der aufrufenden Sitzung), ohne `AGY_*`, `ANTIGRAVITY_*`, `GEMINI_*` und `GOOGLE_*` (mit `GEMINI_API_KEY` oder `AGY_ADC_AUTH` würde `agy` über einen Schlüssel oder ein Cloud-Projekt abrechnen statt über das Abo; nur `AGY_CA_CERT` bleibt, für Firmen-Proxys) und ohne alles, dessen Name nach einem Geheimnis aussieht (Token, Secret, Passwort, Key, Credential).
+- Bewusst nicht benutzt: `--disable-slash-commands` (`agy` 1.5.30 warnt, dass `--mode plan` damit wirkungslos wird) und die Übergabe des Auftrags über stdin (bei `agy` 1.5.30 ließ sich nicht nachweisen, dass `--mode plan` dort gilt). Warnt `agy`, dass der Modus nicht gilt, verwirft `agent` die Antwort (Fehlerart `anbieter`).
 
 Grenzen:
 
-- `agy` legt Gesprächsverlauf und Pläne in seinem eigenen Ordner im Benutzerprofil ab, nicht im Temp-Ordner. Was im Auftrag steht, landet also dort und bei Google.
+- `agy` legt Gesprächsverlauf und Pläne in seinem eigenen Ordner im Benutzerprofil ab, nicht im Temp-Ordner (bei `agy` 1.5.30 unter `%USERPROFILE%\.gemini\antigravity-cli`, als Gespräch und als Mitschrift). Was im Auftrag steht, landet also dort und bei Google. `agent` selbst schreibt wie bei Claude nur die ersten 120 Zeichen des Auftrags in die Kostenliste.
+- Während des Laufs steht der Auftrag in der Befehlszeile von `agy` und ist damit für andere Programme auf demselben Rechner sichtbar (Prozessliste).
 - Wie `agy` bei erschöpftem Kontingent antwortet, ist nicht dokumentiert. `agent` wertet jeden Status ungleich `SUCCESS`, Exit ungleich 0 und nicht lesbares JSON als Fehler; erwähnt der Rohtext „quota“, „rate limit“, „exhausted“ oder 429, heißt die Fehlerart `kontingent`, sonst `anbieter`. Der Rohtext steht gekürzt im Ergebnis.
 - Bittet man Gemini um eine Handlung (Datei anlegen, Befehl ausführen), antwortet es im Planungsmodus mit einem Plan statt mit einem Ergebnis.
+- Länge: Der Auftrag geht als Argument an `agy`, und Windows nimmt je Prozessstart höchstens 32.766 Zeichen. Für den Auftrag bleiben rund 32.600 Zeichen, bei vielen Anführungszeichen weniger (jedes zählt doppelt). Längere Aufträge lehnt `agent` vor dem Start als Eingabefehler ab (Exit 2) und nennt, wie viele Zeichen zu viel sind.
+- Das Zeitlimit ist unter Windows geprüft. Unter Linux und macOS beendet es nur `agy` selbst, nicht dessen Unterprozesse.
 - `agent --stand` zeigt für Claude nur die Kosten aus der eigenen Kostenliste, nicht den Kontostand in der Claude Console.
 
 ## Grenzen
