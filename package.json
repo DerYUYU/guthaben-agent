@@ -1,6 +1,6 @@
 {
   "name": "guthaben-agent",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Coding-Agent auf dem Claude Agent SDK, bezahlt aus dem API-Guthaben",
   "type": "module",
   "private": true,
