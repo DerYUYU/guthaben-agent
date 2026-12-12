@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, existsSync, readdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { main, parseOptionen } from '../src/cli.js';
-import { VORSATZ, agyArgs } from '../src/agy.js';
+import { VORSATZ, agyArgs, agyVerbrauch } from '../src/agy.js';
 
 const tmp = () => mkdtempSync(path.join(os.tmpdir(), 'guthaben-agent-test-'));
 
@@ -15,7 +15,8 @@ const antwort = (extra = {}) => ({
   response: 'Fertig.\n',
   duration_seconds: 3.04,
   num_turns: 1,
-  usage: { input_tokens: 2000, output_tokens: 80, thinking_tokens: 50, cache_read_tokens: 1500, total_tokens: 2080 },
+  // Verhältnisse wie bei agy 1.5.30 gemessen: Cache kommt zur Eingabe dazu, total_tokens ohne Cache
+  usage: { input_tokens: 2000, output_tokens: 80, thinking_tokens: 50, cache_read_tokens: 8800, total_tokens: 2080 },
   ...extra,
 });
 const ausgabe = (obj, extra = {}) => ({ code: 0, stdout: `${JSON.stringify(obj)}\n`, stderr: '', zeit: false, ...extra });
@@ -121,19 +122,19 @@ test('Antigravity: Kostenliste mit anbieter antigravity, --kosten zeigt die Läu
   const r = await lauf([...A, 'x', '--modell', 'opus', '--aufwand', 'low'], { env, starte: fakeAgy(ausgabe(antwort())).starte });
   assert.equal(r.code, 0);
   assert.match(r.aus, /^Agent: claude-opus-5-5-low über agy \(Planungsmodus, leerer Temp-Ordner\)/);
-  assert.match(r.aus, /Ergebnis: ok \| Dauer: 3\.0 s \| Tokens: 2080 \(ein 2000, davon Cache 1500; aus 80, davon denken 50\)/);
+  assert.match(r.aus, /Ergebnis: ok \| Dauer: 3\.0 s \| Tokens: 10880 \(ein 10800, davon Cache 8800; aus 80, davon denken 50\)/);
   const roh = readFileSync(path.join(daten, 'laeufe.jsonl'), 'utf8');
   const zeile = JSON.parse(roh);
   assert.equal(zeile.anbieter, 'antigravity');
   assert.equal(zeile.modell, 'claude-opus-5-5-low');
   assert.equal(zeile.kosten_usd, 0);
   assert.equal(zeile.ergebnis, 'ok');
-  assert.deepEqual(zeile.tokens, { eingabe: 2000, ausgabe: 80, denken: 50, cache_lesen: 1500 });
+  assert.deepEqual(zeile.tokens, { eingabe: 10800, ausgabe: 80, denken: 50, cache_lesen: 8800 });
   assert.doesNotMatch(roh, /sk-test-geheim/);
   const k = await lauf(['--kosten'], { env });
-  assert.match(k.aus, /Claude über Antigravity \(Abo-Kontingent\):\nHeute: +1 Läufe, 2080 Tok\./);
+  assert.match(k.aus, /Claude über Antigravity \(Abo-Kontingent\):\nHeute: +1 Läufe, 10880 Tok\./);
   assert.match(k.aus, /Claude \(API-Guthaben\):\nHeute: +0\.0000 \$ \(0 Läufe\)/);
-  assert.match(k.aus, /Abo +2080 Tok\. +ok +claude-opus-5-5-low +x/);
+  assert.match(k.aus, /Abo +10880 Tok\. +ok +claude-opus-5-5-low +x/);
 });
 
 test('Antigravity: Ergebnisdatei im gleichen Format wie Gemini, auch bei Eingabefehlern', async () => {
@@ -148,7 +149,7 @@ test('Antigravity: Ergebnisdatei im gleichen Format wie Gemini, auch bei Eingabe
     status: 'ok',
     ergebnis: 'Fertig.',
     dauer_s: 3,
-    verbrauch: { eingabe: 2000, ausgabe: 80, denken: 50 },
+    verbrauch: { eingabe: 10800, ausgabe: 80, denken: 50 },
     zeitpunkt: 'z',
   });
 
@@ -169,4 +170,16 @@ test('Hilfe nennt den dritten Anbieter mit Modellen und dem Hinweis auf die Date
   assert.match(r.aus, /--anbieter <name> +claude \| gemini \| antigravity/);
   assert.match(r.aus, /Nur --anbieter antigravity[\s\S]*--modell <name> +opus \| sonnet \(Standard: sonnet\)\n +--aufwand <stufe> +low \| medium \| high \(Standard: medium\)/);
   assert.match(r.aus, /Datenerfassung/);
+});
+
+test('Verbrauch: bei Claude über Antigravity zählt der Cache zur Eingabe dazu, bei Gemini steckt er schon drin', async () => {
+  const usage = { input_tokens: 6759, output_tokens: 134, thinking_tokens: 0, cache_read_tokens: 8835, total_tokens: 6893 };
+  assert.deepEqual(agyVerbrauch(usage, false), { eingabe: 15594, ausgabe: 134, denken: 0, cache_lesen: 8835 });
+  assert.deepEqual(agyVerbrauch(usage), { eingabe: 6759, ausgabe: 134, denken: 0, cache_lesen: 8835 });
+  const { daten, env } = umgebung();
+  await lauf(['--anbieter', 'gemini', 'x'], { env, starte: fakeAgy(ausgabe(antwort({ usage }))).starte });
+  await lauf([...A, 'x'], { env, starte: fakeAgy(ausgabe(antwort({ usage }))).starte });
+  const [g, a] = readFileSync(path.join(daten, 'laeufe.jsonl'), 'utf8').trim().split('\n').map((z) => JSON.parse(z));
+  assert.equal(g.tokens.eingabe, 6759);
+  assert.equal(a.tokens.eingabe, 15594);
 });

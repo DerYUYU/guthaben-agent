@@ -23,10 +23,14 @@ export const ANTIGRAVITY_STUFEN = {
   sonnet: ['low', 'medium', 'high'],
 };
 
-/** Die Anbieter über agy: Anzeigename, Modelle mit Stufen, Standardmodell und Abbildung auf die agy-Modell-ID. */
+/**
+ * Die Anbieter über agy: Anzeigename, Modelle mit Stufen, Standardmodell, Abbildung auf die agy-Modell-ID und
+ * ob agy die Cache-Tokens schon in input_tokens zählt (Gemini) oder zusätzlich meldet (Claude, gemessen mit agy
+ * 1.5.30: cache_read_tokens größer als input_tokens, total_tokens = input_tokens + output_tokens).
+ */
 export const AGY_ANBIETER = {
-  gemini: { name: 'Gemini', stufen: GEMINI_STUFEN, standardModell: 'neon', modellId: geminiModellId },
-  antigravity: { name: 'Claude über Antigravity', stufen: ANTIGRAVITY_STUFEN, standardModell: 'sonnet', modellId: (modell, aufwand) => `claude-${modell}-5-5-${aufwand}` },
+  gemini: { name: 'Gemini', stufen: GEMINI_STUFEN, standardModell: 'neon', modellId: geminiModellId, cacheInEingabe: true },
+  antigravity: { name: 'Claude über Antigravity', stufen: ANTIGRAVITY_STUFEN, standardModell: 'sonnet', modellId: (modell, aufwand) => `claude-${modell}-5-5-${aufwand}`, cacheInEingabe: false },
 };
 
 const anbieterVon = (cfg) => AGY_ANBIETER[cfg.anbieter ?? 'gemini'];
@@ -236,10 +240,13 @@ export function werteAus(p, zeitlimitS, name = 'Das Modell') {
   return { status: 'ok', text, antwort };
 }
 
-/** Laut agy gilt total_tokens = input_tokens + output_tokens: Cache steckt in der Eingabe, Denken in der Ausgabe. */
-export function agyVerbrauch(usage = {}) {
+/**
+ * Einheitlicher Verbrauch: eingabe enthält immer den Cache, ausgabe das Denken. Bei Gemini steckt der Cache
+ * schon in input_tokens; bei Claude über Antigravity kommt er dazu (cacheInEingabe false).
+ */
+export function agyVerbrauch(usage = {}, cacheInEingabe = true) {
   return {
-    eingabe: usage.input_tokens ?? 0,
+    eingabe: (usage.input_tokens ?? 0) + (cacheInEingabe ? 0 : (usage.cache_read_tokens ?? 0)),
     ausgabe: usage.output_tokens ?? 0,
     denken: usage.thinking_tokens ?? 0,
     cache_lesen: usage.cache_read_tokens ?? 0,
@@ -256,7 +263,7 @@ export async function fuehreAgyAus(
 ) {
   pruefeAuftragsLaenge(cfg);
   const anbieter = cfg.anbieter ?? 'gemini';
-  const { name } = AGY_ANBIETER[anbieter];
+  const { name, cacheInEingabe } = AGY_ANBIETER[anbieter];
   const modell = agyModellId(cfg);
   schreib(`Agent: ${modell} über agy (Planungsmodus, leerer Temp-Ordner), Zeitlimit ${cfg.zeitlimit} s\n`);
   const zeilen = cfg.auftrag.split(/\r?\n/).length;
@@ -268,7 +275,7 @@ export async function fuehreAgyAus(
     throw new AgentFehler(`Der Auftrag ist für ${name} zu lang (${cfg.auftrag.length} Zeichen): Das Betriebssystem nimmt ihn nicht als Argument an. Auftrag kürzen oder teilen, oder --anbieter claude nehmen.`);
   }
   const a = werteAus(p, cfg.zeitlimit, name);
-  const verbrauch = agyVerbrauch(a.antwort?.usage);
+  const verbrauch = agyVerbrauch(a.antwort?.usage, cacheInEingabe);
   const dauer = typeof a.antwort?.duration_seconds === 'number' && a.antwort.duration_seconds > 0 ? a.antwort.duration_seconds : (Date.now() - start) / 1000;
   const zeitpunkt = jetzt().toISOString();
 
