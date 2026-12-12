@@ -5,7 +5,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, appendFileSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { datenOrdner, kuerze } from './agent.js';
+import { AgentFehler, datenOrdner, kuerze } from './agent.js';
 
 /** Erlaubte Aufwandsstufen je Modell (agy models: gemini-4-<modell>-<aufwand>). */
 export const GEMINI_STUFEN = {
@@ -23,49 +23,150 @@ const KONTINGENT = /quota|rate.?limit|resource.?exhausted|exhausted|limit (reach
 
 export const agyDatei = (plattform = process.platform) => (plattform === 'win32' ? 'agy.exe' : 'agy');
 
+/**
+ * Argumente für agy. Aus dem Aufruf kommen nur das Modell (aus der festen Liste) und der Auftrag.
+ * Der Auftrag ist ein einziges Argument und beginnt immer mit dem Vorsatz: Er kann deshalb weder
+ * als Option noch als Slash-Befehl gelesen werden, und --mode plan lässt sich nicht aushebeln.
+ * Bewusst über -p und nicht über stdin: agy 1.5.30 wendet --mode plan auf einen Auftrag aus stdin
+ * nicht an. Kein --disable-slash-commands: das hebt den Planungsmodus ebenfalls auf.
+ */
+export const geminiArgs = (cfg) => ['-p', `${VORSATZ}\n\n${cfg.auftrag}`, '--mode', 'plan', '--model', geminiModellId(cfg.modell, cfg.aufwand), '--output-format', 'json'];
+
+/** Windows nimmt je Prozessstart höchstens so viele Zeichen (gemessen: 32.766 geht, 32.767 scheitert mit ENAMETOOLONG). */
+export const MAX_BEFEHLSZEILE = 32766;
+
+/**
+ * Länge der Befehlszeile, wie Node sie unter Windows baut: Argumente mit Leerzeichen, Tab oder "
+ * stehen in Anführungszeichen, jedes " bekommt ein \ davor, und \ direkt vor einem " oder am Ende
+ * werden verdoppelt.
+ */
+export function befehlszeilenLaenge(datei, args) {
+  const laenge = (a) => {
+    if (a === '') return 2;
+    if (!/[ \t"]/.test(a)) return a.length;
+    let extra = 2;
+    let davor = 0; // Zahl der \ direkt vor der aktuellen Stelle
+    for (let i = 0; i < a.length; i++) {
+      const z = a[i];
+      if (z === '\\') davor++;
+      else {
+        if (z === '"') extra += davor + 1;
+        davor = 0;
+      }
+    }
+    return a.length + extra + davor;
+  };
+  return [datei, ...args].reduce((summe, a) => summe + laenge(a), args.length);
+}
+
+/** Zu lange Aufträge sind ein Eingabefehler, bevor irgendetwas startet. Andere Systeme melden die Grenze erst beim Start. */
+export function pruefeAuftragsLaenge(cfg, plattform = process.platform) {
+  if (plattform !== 'win32') return;
+  const zuViel = befehlszeilenLaenge(agyDatei(plattform), geminiArgs(cfg)) - MAX_BEFEHLSZEILE;
+  if (zuViel > 0) {
+    throw new AgentFehler(
+      `Der Auftrag ist für Gemini zu lang: ${cfg.auftrag.length} Zeichen, das sind ${zuViel} zu viel. ` +
+        `Die Windows-Kommandozeile fasst je Aufruf ${MAX_BEFEHLSZEILE} Zeichen (Anführungszeichen zählen doppelt). ` +
+        'Auftrag kürzen oder teilen, oder --anbieter claude nehmen.',
+    );
+  }
+}
+
 /** Umgebung für agy: ohne Anthropic-Schlüssel und ohne Reste einer Claude-Code-Sitzung. */
 export function geminiUmgebung(env) {
   return Object.fromEntries(Object.entries(env).filter(([n]) => !/^(ANTHROPIC_|CLAUDE_CODE_|CLAUDECODE$|CLAUDE_CONFIG_DIR$)/i.test(n)));
 }
 
+/** Beendet einen Prozess samt Unterprozessen. */
+export function beendeBaum(kind) {
+  if (process.platform === 'win32' && kind.pid) {
+    // voller Pfad, damit kein taskkill.exe aus dem aktuellen Ordner zum Zug kommt
+    const taskkill = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+    const r = spawnSync(taskkill, ['/pid', String(kind.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 10000 });
+    if (r.status === 0) return;
+  }
+  kind.kill('SIGKILL');
+}
+
 /**
  * Startet ein Programm ohne Shell (Argumente gehen unverändert hinein, auch Zeilenumbrüche)
- * und liefert { code, stdout, stderr, zeit, fehler }. Bei Zeitüberschreitung wird der ganze
- * Prozessbaum beendet.
+ * und liefert { code, stdout, stderr, zeit, fehler }. Beim Zeitlimit wird der ganze Prozessbaum
+ * beendet. Die Funktion kehrt spätestens `nachfristMs` nach Zeitlimit oder Prozessende zurück,
+ * auch wenn ein Enkelprozess die Ausgabe-Pipes offen hält (dann käme 'close' nie).
  */
-export function starteProzess(datei, args, { cwd, env, zeitlimitS }) {
+export function starteProzess(datei, args, { cwd, env, zeitlimitS, nachfristMs = 2000 }) {
   return new Promise((fertig) => {
     let stdout = '';
     let stderr = '';
     let zeit = false;
+    let uhr;
+    let nachfrist;
     let kind;
+    const ende = (rest) => {
+      clearTimeout(uhr);
+      clearTimeout(nachfrist);
+      fertig({ stdout, stderr, zeit, ...rest });
+    };
     try {
       kind = spawn(datei, args, { cwd, env, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     } catch (fehler) {
-      fertig({ code: null, stdout, stderr, zeit, fehler });
+      ende({ code: null, fehler });
       return;
     }
-    const uhr = setTimeout(() => {
+    const warteKurz = (code) => {
+      nachfrist ??= setTimeout(() => {
+        kind.stdout.destroy();
+        kind.stderr.destroy();
+        ende({ code });
+      }, nachfristMs);
+    };
+    uhr = setTimeout(() => {
       zeit = true;
-      if (process.platform === 'win32' && kind.pid) spawnSync('taskkill', ['/pid', String(kind.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-      else kind.kill('SIGKILL');
+      beendeBaum(kind);
+      warteKurz(null);
     }, zeitlimitS * 1000);
     kind.stdout.setEncoding('utf8').on('data', (d) => (stdout += d));
     kind.stderr.setEncoding('utf8').on('data', (d) => (stderr += d));
-    kind.on('error', (fehler) => {
+    kind.on('error', (fehler) => ende({ code: null, fehler }));
+    kind.on('exit', (code) => {
       clearTimeout(uhr);
-      fertig({ code: null, stdout, stderr, zeit, fehler });
+      warteKurz(code);
     });
-    kind.on('close', (code) => {
-      clearTimeout(uhr);
-      fertig({ code, stdout, stderr, zeit });
-    });
+    kind.on('close', (code) => ende({ code }));
   });
+}
+
+/** Legt einen frischen, leeren Temp-Ordner an, lässt `arbeit` darin laufen und löscht ihn danach, auch bei Fehlern. */
+async function imLeerenOrdner(warne, arbeit) {
+  let ordner;
+  try {
+    ordner = mkdtempSync(path.join(os.tmpdir(), 'guthaben-agent-gemini-'));
+  } catch (fehler) {
+    return { code: null, stdout: '', stderr: '', zeit: false, fehler };
+  }
+  try {
+    return await arbeit(ordner);
+  } finally {
+    // Kurz nach einem Abbruch hält Windows den Ordner manchmal noch fest: ein paar Versuche, dann nur eine Warnung.
+    for (let versuch = 1; ; versuch++) {
+      try {
+        rmSync(ordner, { recursive: true, force: true });
+        break;
+      } catch (e) {
+        if (versuch === 5) {
+          warne(`Warnung: Temp-Ordner ließ sich nicht löschen (${e.code ?? e.message}): ${ordner}\n`);
+          break;
+        }
+        await new Promise((weiter) => setTimeout(weiter, 200));
+      }
+    }
+  }
 }
 
 function leseJson(text) {
   const t = String(text).trim();
-  for (const kandidat of [t, t.split(/\r?\n/).filter((z) => z.trim().startsWith('{')).pop()]) {
+  const letzteZeile = t.split(/\r?\n/).filter((z) => z.trim().startsWith('{')).pop();
+  for (const kandidat of [t, letzteZeile, t.slice(t.indexOf('{'), t.lastIndexOf('}') + 1)]) {
     if (!kandidat) continue;
     try {
       const j = JSON.parse(kandidat);
@@ -85,11 +186,13 @@ export function werteAus(p, zeitlimitS) {
     return { status: 'fehler', fehlerart: 'anbieter', text: `agy ließ sich nicht starten: ${grund}` };
   }
   const antwort = leseJson(p.stdout);
-  const art = (text) => (KONTINGENT.test(text) ? 'kontingent' : 'anbieter');
-  if (p.code !== 0) return { status: 'fehler', fehlerart: art(`${p.stdout} ${p.stderr}`), text: `agy endete mit Exit ${p.code}. Rohtext: ${roh(p)}`, antwort };
-  if (!antwort) return { status: 'fehler', fehlerart: art(`${p.stdout} ${p.stderr}`), text: `Antwort von agy ist kein lesbares JSON. Rohtext: ${roh(p)}` };
+  // Stichworte nur in Meldungen suchen, nicht in den Token-Zahlen (dort kann zufällig 429 stehen)
+  const { usage, conversation_id, ...meldung } = antwort ?? {};
+  const art = () => (KONTINGENT.test(`${antwort ? JSON.stringify(meldung) : p.stdout} ${p.stderr}`) ? 'kontingent' : 'anbieter');
+  if (p.code !== 0) return { status: 'fehler', fehlerart: art(), text: `agy endete mit Exit ${p.code}. Rohtext: ${roh(p)}`, antwort };
+  if (!antwort) return { status: 'fehler', fehlerart: art(), text: `Antwort von agy ist kein lesbares JSON. Rohtext: ${roh(p)}` };
   if (antwort.status !== 'SUCCESS') {
-    return { status: 'fehler', fehlerart: art(`${antwort.status} ${p.stdout} ${p.stderr}`), text: `agy meldet Status ${antwort.status ?? '(keiner)'}. Rohtext: ${roh(p)}`, antwort };
+    return { status: 'fehler', fehlerart: art(), text: `agy meldet Status ${antwort.status ?? '(keiner)'}. Rohtext: ${roh(p)}`, antwort };
   }
   const text = typeof antwort.response === 'string' ? antwort.response.trim() : '';
   if (!text) {
@@ -116,31 +219,35 @@ export function geminiVerbrauch(usage = {}) {
  * Führt einen Auftrag mit Gemini aus und gibt das einheitliche Ergebnis zurück:
  * { anbieter, modell, status, fehlerart?, ergebnis, dauer_s, verbrauch, zeitpunkt }.
  */
-export async function fuehreGeminiAus(cfg, { starte = starteProzess, env = process.env, schreib = (s) => process.stdout.write(s), jetzt = () => new Date() } = {}) {
+export async function fuehreGeminiAus(
+  cfg,
+  { starte = starteProzess, env = process.env, schreib = (s) => process.stdout.write(s), warne = (s) => process.stderr.write(s), jetzt = () => new Date() } = {},
+) {
+  pruefeAuftragsLaenge(cfg);
   const modell = geminiModellId(cfg.modell, cfg.aufwand);
   schreib(`Agent: ${modell} über agy (Planungsmodus, leerer Temp-Ordner), Zeitlimit ${cfg.zeitlimit} s\n`);
   const zeilen = cfg.auftrag.split(/\r?\n/).length;
   schreib(`Auftrag (${zeilen} ${zeilen === 1 ? 'Zeile' : 'Zeilen'}, ${cfg.auftrag.length} Zeichen): ${kuerze(cfg.auftrag, 80)}\n`);
 
-  const ordner = mkdtempSync(path.join(os.tmpdir(), 'guthaben-agent-gemini-'));
-  // Kein --disable-slash-commands: laut agy 1.5.30 hebt das den Planungsmodus auf.
-  const args = ['-p', `${VORSATZ}\n\n${cfg.auftrag}`, '--mode', 'plan', '--model', modell, '--output-format', 'json'];
   const start = Date.now();
-  let p;
-  try {
-    p = await starte(agyDatei(), args, { cwd: ordner, env: geminiUmgebung(env), zeitlimitS: cfg.zeitlimit });
-  } finally {
-    rmSync(ordner, { recursive: true, force: true, maxRetries: 3 });
+  const p = await imLeerenOrdner(warne, (ordner) => starte(agyDatei(), geminiArgs(cfg), { cwd: ordner, env: geminiUmgebung(env), zeitlimitS: cfg.zeitlimit }));
+  if (['ENAMETOOLONG', 'E2BIG'].includes(p.fehler?.code)) {
+    throw new AgentFehler(`Der Auftrag ist für Gemini zu lang (${cfg.auftrag.length} Zeichen): Das Betriebssystem nimmt ihn nicht als Argument an. Auftrag kürzen oder teilen, oder --anbieter claude nehmen.`);
   }
   const a = werteAus(p, cfg.zeitlimit);
   const verbrauch = geminiVerbrauch(a.antwort?.usage);
   const dauer = typeof a.antwort?.duration_seconds === 'number' && a.antwort.duration_seconds > 0 ? a.antwort.duration_seconds : (Date.now() - start) / 1000;
   const zeitpunkt = jetzt().toISOString();
 
-  const daten = datenOrdner(env);
-  mkdirSync(daten, { recursive: true });
-  const zeile = { zeit: zeitpunkt, anbieter: 'gemini', modell, auftrag: kuerze(cfg.auftrag, 120), kosten_usd: 0, tokens: verbrauch, ergebnis: a.fehlerart ?? 'ok' };
-  appendFileSync(path.join(daten, 'laeufe.jsonl'), `${JSON.stringify(zeile)}\n`);
+  // Die Kostenliste darf das Ergebnis nicht kosten: Schlägt das Schreiben fehl, gibt es nur eine Warnung.
+  try {
+    const daten = datenOrdner(env);
+    mkdirSync(daten, { recursive: true });
+    const zeile = { zeit: zeitpunkt, anbieter: 'gemini', modell, auftrag: kuerze(cfg.auftrag, 120), kosten_usd: 0, tokens: verbrauch, ergebnis: a.fehlerart ?? 'ok' };
+    appendFileSync(path.join(daten, 'laeufe.jsonl'), `${JSON.stringify(zeile)}\n`);
+  } catch (e) {
+    warne(`Warnung: Kostenliste nicht schreibbar (${e.code ?? e.message}), dieser Lauf fehlt dort.\n`);
+  }
 
   schreib(a.status === 'ok' ? `\n${a.text}\n` : `\nFehler (${a.fehlerart}): ${a.text}\n`);
   const v = verbrauch;

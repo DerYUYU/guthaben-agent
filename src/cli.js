@@ -43,6 +43,7 @@ Exit-Codes: 0 ok, 2 Eingabefehler, 3 Anbieter- oder Kontingentfehler, 4 leer ode
 
 export const EXIT = { ok: 0, eingabe: 2, anbieter: 3, kontingent: 3, leer: 4, verweigert: 4, zeit: 5 };
 
+const MAX_ZEITLIMIT_S = 86400;
 const NUR_CLAUDE = ['ordner', 'budget', 'max-runden'];
 const NUR_GEMINI = ['aufwand', 'zeitlimit'];
 
@@ -120,7 +121,10 @@ export function parseOptionen(argv, cwd = process.cwd()) {
       throw new AgentFehler(`Aufwand "${aufwand}" gibt es für ${modell} nicht, erlaubt: ${GEMINI_STUFEN[modell].join(', ')}.`);
     }
     const zeitlimit = Number(werte.zeitlimit ?? '300');
-    if (!Number.isFinite(zeitlimit) || zeitlimit <= 0) throw new AgentFehler(`--zeitlimit muss eine Zahl > 0 sein, nicht "${werte.zeitlimit}".`);
+    // Obergrenze: Ab rund 24 Tagen läuft der Zeitgeber von Node über und würde sofort auslösen.
+    if (!(zeitlimit > 0 && zeitlimit <= MAX_ZEITLIMIT_S)) {
+      throw new AgentFehler(`--zeitlimit muss eine Zahl > 0 und höchstens ${MAX_ZEITLIMIT_S} (ein Tag) sein, nicht "${werte.zeitlimit}".`);
+    }
     return { aktion: 'auftrag', anbieter, auftrag, quelle, modell, aufwand, zeitlimit, ...ergebnis };
   }
 
@@ -199,7 +203,7 @@ export async function main(argv, { query, starte, env = process.env, schreib = (
     }
     let ergebnis;
     if (cfg.anbieter === 'gemini') {
-      ergebnis = await fuehreGeminiAus(cfg, { starte, env, schreib, jetzt });
+      ergebnis = await fuehreGeminiAus(cfg, { starte, env, schreib, warne: fehler, jetzt });
     } else {
       pruefeSchluessel(env);
       if (!query) ({ query } = await import('@anthropic-ai/claude-agent-sdk'));

@@ -1,11 +1,12 @@
 // Tests ohne echte Aufrufe: agy wird durch eine nachgebaute Startfunktion ersetzt.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, readdirSync, rmSync } from 'node:fs';
+import { spawn } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { main, parseOptionen } from '../src/cli.js';
-import { VORSATZ, starteProzess, werteAus } from '../src/gemini.js';
+import { VORSATZ, MAX_BEFEHLSZEILE, agyDatei, befehlszeilenLaenge, geminiArgs, geminiUmgebung, starteProzess, werteAus } from '../src/gemini.js';
 import { formatiereKosten, fasseZusammen, fasseGeminiZusammen } from '../src/kosten.js';
 
 const tmp = () => mkdtempSync(path.join(os.tmpdir(), 'guthaben-agent-test-'));
@@ -325,4 +326,155 @@ test('Hilfe nennt beide Anbieter und die Exit-Codes', async () => {
   assert.equal(r.code, 0);
   assert.match(r.aus, /--anbieter <name> +claude \| gemini/);
   assert.match(r.aus, /Exit-Codes: 0 ok, 2 Eingabefehler, 3 Anbieter- oder Kontingentfehler, 4 leer oder verweigert, 5 Zeit/);
+});
+
+const WINDOWS = process.platform === 'win32';
+const lebt = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+test('befehlszeilenLaenge rechnet wie Windows: an der Grenze startet der Prozess, ein Zeichen darüber nicht', { skip: !WINDOWS }, async () => {
+  const skript = 'process.stdout.write(String(process.argv[1].length))';
+  const opts = { cwd: os.tmpdir(), env: process.env, zeitlimitS: 30 };
+  for (const kern of ['a', 'a b'.repeat(2000), 'a"b'.repeat(2000), 'a\\"'.repeat(2000), 'äö\n'.repeat(2000), '😀 '.repeat(2000), `a b${'\\'.repeat(3000)}`]) {
+    // vorn mit "a" auffüllen: jedes kostet genau ein Zeichen
+    const passt = 'a'.repeat(MAX_BEFEHLSZEILE - befehlszeilenLaenge(process.execPath, ['-e', skript, kern])) + kern;
+    assert.equal(befehlszeilenLaenge(process.execPath, ['-e', skript, passt]), MAX_BEFEHLSZEILE);
+    const ok = await starteProzess(process.execPath, ['-e', skript, passt], opts);
+    assert.equal(ok.stdout, String(passt.length), `kommt vollständig an: ${kern.slice(0, 6)}`);
+    const zuLang = await starteProzess(process.execPath, ['-e', skript, `a${passt}`], opts);
+    assert.equal(zuLang.fehler?.code, 'ENAMETOOLONG', `ein Zeichen mehr scheitert: ${kern.slice(0, 6)}`);
+  }
+});
+
+test('Gemini: zu langer Auftrag ist ein Eingabefehler vor dem Start (Exit 2), an der Grenze läuft er', { skip: !WINDOWS }, async () => {
+  const ordner = tmp();
+  const { env, daten } = umgebung();
+  const { starte, aufrufe } = fakeAgy(ausgabe(antwort()));
+  const frei = MAX_BEFEHLSZEILE - befehlszeilenLaenge(agyDatei(), geminiArgs({ auftrag: 'sag "ja"', modell: 'neon', aufwand: 'medium' }));
+  const passt = `sag "ja"${'x'.repeat(frei)}`;
+  writeFileSync(path.join(ordner, 'passt.txt'), passt);
+  const ok = await lauf([...G, '--auftrag-datei', path.join(ordner, 'passt.txt')], { env, starte });
+  assert.equal(ok.code, 0);
+  assert.equal(befehlszeilenLaenge(aufrufe[0].datei, aufrufe[0].args), MAX_BEFEHLSZEILE);
+
+  writeFileSync(path.join(ordner, 'lang.txt'), `${passt}x`);
+  const datei = path.join(ordner, 'e.json');
+  const r = await lauf([...G, '--auftrag-datei', path.join(ordner, 'lang.txt'), '--ergebnis-datei', datei], { env, starte });
+  assert.equal(r.code, 2);
+  assert.equal(aufrufe.length, 1, 'agy wird nicht gestartet');
+  assert.match(r.err, /zu lang: \d+ Zeichen, das sind 1 zu viel/);
+  const e = JSON.parse(readFileSync(datei, 'utf8'));
+  assert.equal(e.fehlerart, 'eingabe');
+  assert.equal(e.modell, 'gemini-4-neon-medium');
+  assert.equal(readFileSync(path.join(daten, 'laeufe.jsonl'), 'utf8').trim().split('\n').length, 1, 'kein Eintrag in der Kostenliste');
+});
+
+test('Gemini: meldet erst das Betriebssystem den Auftrag als zu lang, ist das auch ein Eingabefehler (Exit 2)', async () => {
+  for (const code of ['ENAMETOOLONG', 'E2BIG']) {
+    const fehler = Object.assign(new Error(`spawn ${code}`), { code });
+    const r = await lauf([...G, 'x'], { env: umgebung().env, starte: fakeAgy({ code: null, stdout: '', stderr: '', zeit: false, fehler }).starte });
+    assert.equal(r.code, 2, code);
+    assert.match(r.err, /zu lang/);
+  }
+});
+
+test('starteProzess: das Zeitlimit beendet auch die Unterprozesse', { skip: !WINDOWS && 'Unterprozesse werden nur unter Windows mitbeendet' }, async () => {
+  const enkel = 'setTimeout(() => {}, 60000)';
+  const kind = `const k = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(enkel)}], { stdio: 'ignore' }); console.log(process.pid + ' ' + k.pid); setTimeout(() => {}, 60000);`;
+  const p = await starteProzess(process.execPath, ['-e', kind], { cwd: os.tmpdir(), env: process.env, zeitlimitS: 1 });
+  assert.equal(p.zeit, true);
+  const [kindPid, enkelPid] = p.stdout.trim().split(' ').map(Number);
+  assert.ok(kindPid > 0 && enkelPid > 0, `PIDs gelesen: ${p.stdout}`);
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(lebt(kindPid), false, 'Kind ist beendet');
+  assert.equal(lebt(enkelPid), false, 'Enkel ist beendet');
+});
+
+test('starteProzess: hält ein verwaister Enkel die Ausgabe offen, kommt das Ergebnis trotzdem nach kurzer Frist', async () => {
+  const enkel = 'setTimeout(() => {}, 20000)';
+  // detached: sonst beendet Windows den Enkel zusammen mit dem Kind
+  const kind = `const k = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(enkel)}], { stdio: 'inherit', detached: true, windowsHide: true }); k.unref(); console.log('fertig ' + k.pid);`;
+  const start = Date.now();
+  const p = await starteProzess(process.execPath, ['-e', kind], { cwd: os.tmpdir(), env: process.env, zeitlimitS: 15, nachfristMs: 300 });
+  const enkelPid = Number(/fertig (\d+)/.exec(p.stdout)?.[1]);
+  try {
+    assert.ok(enkelPid > 0 && lebt(enkelPid), 'Enkel läuft noch und hält die Ausgabe offen');
+    assert.equal(p.code, 0);
+    assert.equal(p.zeit, false);
+    assert.ok(Date.now() - start < 10000, 'wartet nicht auf den Enkel');
+  } finally {
+    if (enkelPid) {
+      try {
+        process.kill(enkelPid);
+      } catch {}
+    }
+  }
+});
+
+test('Gemini: der Temp-Ordner wird auch bei Fehlern gelöscht', async () => {
+  const absturz = () => {
+    throw new Error('Startfunktion kaputt');
+  };
+  for (const ergebnis of [{ code: null, stdout: '', stderr: '', zeit: true }, { code: 1, stdout: '', stderr: 'kaputt', zeit: false }, absturz]) {
+    const { starte, aufrufe } = fakeAgy(ergebnis);
+    await lauf([...G, 'x'], { env: umgebung().env, starte }).catch(() => {});
+    assert.ok(aufrufe[0].ordnerDa && aufrufe[0].ordnerLeer);
+    assert.ok(!existsSync(aufrufe[0].opts.cwd), 'Temp-Ordner ist gelöscht');
+  }
+});
+
+test('Gemini: lässt sich der Temp-Ordner nicht löschen, bleibt das Ergebnis und es gibt nur eine Warnung', { skip: !WINDOWS }, async () => {
+  let sperre;
+  let ordner;
+  const starte = async (datei, args, opts) => {
+    // ein Prozess mit diesem Arbeitsordner sperrt ihn unter Windows gegen das Löschen
+    ordner = opts.cwd;
+    sperre = spawn(process.execPath, ['-e', "console.log('da'); setTimeout(() => {}, 30000)"], { cwd: ordner, stdio: ['ignore', 'pipe', 'ignore'] });
+    await new Promise((r) => sperre.stdout.once('data', r));
+    return ausgabe(antwort());
+  };
+  try {
+    const r = await lauf([...G, 'x'], { env: umgebung().env, starte });
+    assert.equal(r.code, 0);
+    assert.match(r.aus, /\nFertig\.\n/);
+    assert.match(r.err, /Warnung: Temp-Ordner ließ sich nicht löschen/);
+  } finally {
+    if (sperre) {
+      const zu = new Promise((r) => sperre.once('close', r));
+      sperre.kill();
+      await zu;
+      rmSync(ordner, { recursive: true, force: true, maxRetries: 5 });
+    }
+  }
+});
+
+test('Gemini: ist die Kostenliste nicht schreibbar, bleibt das Ergebnis und es gibt nur eine Warnung', async () => {
+  const datei = path.join(tmp(), 'datei-statt-ordner');
+  writeFileSync(datei, 'x');
+  const r = await lauf([...G, 'x'], { env: { PATH: process.env.PATH, GUTHABEN_AGENT_DIR: datei }, starte: fakeAgy(ausgabe(antwort())).starte });
+  assert.equal(r.code, 0);
+  assert.match(r.aus, /\nFertig\.\n/);
+  assert.match(r.err, /Warnung: Kostenliste nicht schreibbar/);
+});
+
+test('Optionen: Zeitlimit hat eine Obergrenze', () => {
+  const cwd = tmp();
+  assert.equal(parseOptionen([...G, 'x', '--zeitlimit', '86400'], cwd).zeitlimit, 86400);
+  assert.throws(() => parseOptionen([...G, 'x', '--zeitlimit', '86401'], cwd), /--zeitlimit muss eine Zahl > 0 und höchstens 86400/);
+  assert.throws(() => parseOptionen([...G, 'x', '--zeitlimit', 'viel'], cwd), /--zeitlimit/);
+});
+
+test('Gemini: Fehlereinordnung liest Meldungen, nicht Token-Zahlen, und JSON trotz Hinweiszeilen', () => {
+  const mit429Tokens = ausgabe(antwort({ status: 'ERROR', response: '', usage: { input_tokens: 429, output_tokens: 0 } }));
+  assert.equal(werteAus(mit429Tokens, 10).fehlerart, 'anbieter');
+  assert.equal(werteAus(ausgabe(antwort({ status: 'ERROR', response: '', error: 'HTTP 429 Too Many Requests' })), 10).fehlerart, 'kontingent');
+  assert.equal(werteAus({ code: 3, stdout: '', stderr: 'AGY_ERROR: {"status":"RESOURCE_EXHAUSTED","code":429}', zeit: false }, 10).fehlerart, 'kontingent');
+  const mitHinweis = { code: 0, stdout: `Hinweis: neue Version\n${JSON.stringify(antwort(), null, 2)}\n`, stderr: '', zeit: false };
+  assert.equal(werteAus(mitHinweis, 10).status, 'ok');
 });
