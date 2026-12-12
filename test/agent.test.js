@@ -60,7 +60,7 @@ test('ohne ANTHROPIC_API_KEY bricht der Befehl sofort ab und ruft die API nicht'
 test('Optionen: Standardwerte', () => {
   const cwd = tmp();
   const cfg = parseOptionen(['lege', 'datei', 'an'], cwd);
-  assert.deepEqual(cfg, { aktion: 'auftrag', auftrag: 'lege datei an', quelle: 'text', ordner: path.resolve(cwd), modell: 'sonnet', budget: 2, maxRunden: 30 });
+  assert.deepEqual(cfg, { aktion: 'auftrag', anbieter: 'claude', auftrag: 'lege datei an', quelle: 'text', ordner: path.resolve(cwd), modell: 'sonnet', budget: 2, maxRunden: 30 });
 });
 
 test('Optionen: eigene Werte und Fehler', () => {
@@ -134,7 +134,7 @@ test('keine Abo-Anmeldung: meldet das SDK eine andere SchlÃ¼sselquelle, wird sof
   const { query, aufrufe } = fakeQuery([{ ...INIT, apiKeySource: 'none' }, ERFOLG]);
   const { env, daten } = umgebung();
   const r = await lauf(['x'], { env, query });
-  assert.equal(r.code, 1);
+  assert.equal(r.code, 3);
   assert.equal(aufrufe[0].options.abortController.signal.aborted, true);
   assert.match(r.aus, /apiKeySource: none/);
   const zeile = JSON.parse(readFileSync(path.join(daten, 'laeufe.jsonl'), 'utf8'));
@@ -157,7 +157,7 @@ test('Protokoll: Lauf landet in laeufe.jsonl, Budget-Abbruch als "budget", SchlÃ
   const { env, daten } = umgebung();
   await lauf(['erster Auftrag'], { env, query: fakeQuery([INIT, ERFOLG]).query });
   const r = await lauf(['zweiter Auftrag'], { env, query: fakeQuery([INIT, budgetEnde]).query });
-  assert.equal(r.code, 1);
+  assert.equal(r.code, 3);
   const inhalt = readFileSync(path.join(daten, 'laeufe.jsonl'), 'utf8');
   assert.doesNotMatch(inhalt, /sk-test-geheim/);
   const [a, b] = inhalt.trim().split('\n').map((z) => JSON.parse(z));
